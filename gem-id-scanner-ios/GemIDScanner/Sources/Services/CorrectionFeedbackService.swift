@@ -138,7 +138,6 @@ public final class CorrectionFeedbackService: ObservableObject {
     
     private let queueDefaultsKey = "GemIDScanner_CorrectionQueue_v2"
     private let legacyQueueKey = "GemIDScanner_CorrectionQueue"
-    private let webhookDefaultsKey = "GemIDScanner_CorrectionWebhookEndpoint"
     
     @Published public var queuedCorrections: [MineralCorrectionItem] = []
     @Published public var isSyncing: Bool = false
@@ -156,22 +155,6 @@ public final class CorrectionFeedbackService: ObservableObject {
     
     public var uploadedCount: Int {
         queuedCorrections.filter { $0.isUploaded }.count
-    }
-    
-    public var webhookEndpointURL: URL? {
-        get {
-            if let str = UserDefaults.standard.string(forKey: webhookDefaultsKey), let url = URL(string: str) {
-                return url
-            }
-            return URL(string: "https://api.gemidscanner.com/v1/beta/corrections")
-        }
-        set {
-            if let val = newValue {
-                UserDefaults.standard.set(val.absoluteString, forKey: webhookDefaultsKey)
-            } else {
-                UserDefaults.standard.removeObject(forKey: webhookDefaultsKey)
-            }
-        }
     }
     
     public init() {
@@ -316,9 +299,10 @@ public final class CorrectionFeedbackService: ObservableObject {
     
     // MARK: - Automated Background & Manual Sync
     
-    /// Synchronizes pending corrections to configured cloud/webhook endpoint.
+    /// Uploads queued correction labels to Firestore. Requires the model-improvement
+    /// opt-in. There is no other upload path: nothing leaves the device without it.
     @discardableResult
-    public func syncPendingCorrections(customEndpoint: URL? = nil) async -> (synced: Int, failed: Int) {
+    public func syncPendingCorrections() async -> (synced: Int, failed: Int) {
         guard !isSyncing else { return (0, 0) }
         isSyncing = true
         lastSyncError = nil
@@ -326,102 +310,41 @@ public final class CorrectionFeedbackService: ObservableObject {
         
         let pending = queuedCorrections.filter { !$0.isUploaded }
         guard !pending.isEmpty else { return (0, 0) }
-        
-        let endpoint = customEndpoint ?? webhookEndpointURL
+
+        guard modelImprovementOptIn else {
+            lastSyncError = "Turn on Contribute to AI Improvement in Settings to upload corrections."
+            return (0, pending.count)
+        }
+        guard FirebaseBootstrap.isConfigured else {
+            lastSyncError = FirebaseBootstrap.statusMessage
+            return (0, pending.count)
+        }
         
         var syncedCount = 0
         var failedCount = 0
-
-        if FirebaseBootstrap.isConfigured && modelImprovementOptIn {
-            do {
-                let uploaded = try await CorrectionCloudSync.upload(items: pending)
-                for index in queuedCorrections.indices where uploaded.contains(queuedCorrections[index].id) {
-                    queuedCorrections[index].isUploaded = true
-                    queuedCorrections[index].uploadTimestamp = Date()
-                    syncedCount += 1
-                }
-                failedCount = pending.count - syncedCount
-                if syncedCount > 0 {
-                    self.lastSyncDate = Date()
-                }
-                if failedCount > 0 {
-                    self.lastSyncError = "Firestore accepted \(syncedCount) of \(pending.count) corrections."
-                }
-            } catch {
-                failedCount = pending.count
-                self.lastSyncError = error.localizedDescription
+        do {
+            let uploaded = try await CorrectionCloudSync.upload(items: pending)
+            // Only the IDs in this batch that Firestore accepted. Items queued while
+            // the upload ran stay pending.
+            for index in queuedCorrections.indices where uploaded.contains(queuedCorrections[index].id) {
+                queuedCorrections[index].isUploaded = true
+                queuedCorrections[index].uploadTimestamp = Date()
+                syncedCount += 1
             }
-        } else if let targetURL = endpoint {
-            // Attempt live network upload
-            do {
-                var request = URLRequest(url: targetURL)
-                request.httpMethod = "POST"
-                request.addValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.timeoutInterval = 10.0
-                
-                let payload = buildSyncPayload(items: pending)
-                request.httpBody = try JSONSerialization.data(withJSONObject: payload)
-                
-                let (_, response) = try await URLSession.shared.data(for: request)
-                if let httpRes = response as? HTTPURLResponse, (200...299).contains(httpRes.statusCode) {
-                    for i in 0..<queuedCorrections.count {
-                        if !queuedCorrections[i].isUploaded {
-                            queuedCorrections[i].isUploaded = true
-                            queuedCorrections[i].uploadTimestamp = Date()
-                            syncedCount += 1
-                        }
-                    }
-                    self.lastSyncDate = Date()
-                } else {
-                    let status = (response as? HTTPURLResponse)?.statusCode ?? 500
-                    failedCount = pending.count
-                    self.lastSyncError = "Sync endpoint returned HTTP \(status)"
-                }
-            } catch {
-                failedCount = pending.count
-                self.lastSyncError = error.localizedDescription
+            failedCount = pending.count - syncedCount
+            if syncedCount > 0 {
+                self.lastSyncDate = Date()
             }
-        } else {
+            if failedCount > 0 {
+                self.lastSyncError = "Firestore accepted \(syncedCount) of \(pending.count) corrections."
+            }
+        } catch {
             failedCount = pending.count
-            self.lastSyncError = "No sync endpoint configured"
+            self.lastSyncError = error.localizedDescription
         }
         
         saveQueue()
         return (syncedCount, failedCount)
-    }
-    
-    private func buildSyncPayload(items: [MineralCorrectionItem]) -> [String: Any] {
-        let formatter = ISO8601DateFormatter()
-        let records: [[String: Any]] = items.map { item in
-            var dict: [String: Any] = [
-                "id": item.id.uuidString,
-                "timestamp": formatter.string(from: item.timestamp),
-                "predicted_1": item.pred_1,
-                "confidence_1": item.conf_1,
-                "user_true_mineral": item.userCorrectedMineral,
-                "specimen_form": item.form,
-                "verification_basis": item.verificationBasis,
-                "prompt_sha256": item.promptSHA256,
-                "user_notes": item.userNotes
-            ]
-            if let p2 = item.pred_2, let c2 = item.conf_2 {
-                dict["predicted_2"] = p2
-                dict["confidence_2"] = c2
-            }
-            if let p3 = item.pred_3, let c3 = item.conf_3 {
-                dict["predicted_3"] = p3
-                dict["confidence_3"] = c3
-            }
-            return dict
-        }
-        
-        return [
-            "app": "GemIDScanner",
-            "version": "1.0.0-beta",
-            "batch_size": records.count,
-            "export_timestamp": formatter.string(from: Date()),
-            "corrections": records
-        ]
     }
     
     // MARK: - Dataset Packaging & Zip Export

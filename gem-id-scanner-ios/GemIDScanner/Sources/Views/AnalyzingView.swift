@@ -11,6 +11,7 @@ public struct AnalyzingView: View {
     @State private var radarRotation: Double = 0
     @State private var pulseScale: CGFloat = 1.0
     @State private var analysisError: String?
+    @State private var qualityBlocked = false
     
     public init(image: UIImage?, onComplete: @escaping (IdentificationResult) -> Void) {
         self.image = image
@@ -121,7 +122,7 @@ public struct AnalyzingView: View {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 38))
                         .foregroundColor(.amberGold)
-                    Text("Identification Interrupted")
+                    Text(qualityBlocked ? "Retake for a Better Scan" : "Identification Interrupted")
                         .font(.system(size: 18, weight: .bold, design: .rounded))
                         .foregroundColor(.white)
                     Text(error)
@@ -130,16 +131,18 @@ public struct AnalyzingView: View {
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 16)
                     HStack(spacing: 14) {
-                        Button("Cancel") { dismiss() }
+                        Button(qualityBlocked ? "Retake" : "Cancel") { dismiss() }
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundColor(.white.opacity(0.8))
                             .padding(.horizontal, 20)
                             .padding(.vertical, 10)
                             .background(Color.white.opacity(0.1))
                             .clipShape(Capsule())
-                        Button("Retry") {
+                        Button(qualityBlocked ? "Scan Anyway" : "Retry") {
+                            let override = qualityBlocked
                             analysisError = nil
-                            runIdentification()
+                            qualityBlocked = false
+                            runIdentification(allowLowQuality: override)
                         }
                         .font(.system(size: 14, weight: .bold))
                         .foregroundColor(.black)
@@ -179,17 +182,21 @@ public struct AnalyzingView: View {
         }
     }
     
-    private func runIdentification() {
+    private func runIdentification(allowLowQuality: Bool = false) {
         Task {
             guard let img = image else {
                 analysisError = "No specimen photo was provided."
                 return
             }
             do {
-                let result = try await coordinator.identify(image: img)
+                let result = try await coordinator.identify(image: img, allowLowQuality: allowLowQuality)
                 try? await Task.sleep(nanoseconds: 200_000_000)
                 onComplete(result)
+            } catch let error as IdentificationError {
+                self.qualityBlocked = true
+                self.analysisError = error.localizedDescription
             } catch {
+                self.qualityBlocked = false
                 self.analysisError = error.localizedDescription
             }
         }

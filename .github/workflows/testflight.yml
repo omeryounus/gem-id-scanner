@@ -49,6 +49,23 @@ jobs:
           brew install xcodegen
           gem install bundler fastlane --no-document
 
+      - name: Add Firebase Config
+        env:
+          GOOGLE_SERVICE_INFO_PLIST_BASE64: ${{ secrets.GOOGLE_SERVICE_INFO_PLIST_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$GOOGLE_SERVICE_INFO_PLIST_BASE64" ]; then
+            echo "::error::Missing repository secret GOOGLE_SERVICE_INFO_PLIST_BASE64. Without it the TestFlight build has no Firebase, App Check or Gemini."
+            exit 1
+          fi
+          PLIST=GemIDScanner/Resources/GoogleService-Info.plist
+          echo -n "$GOOGLE_SERVICE_INFO_PLIST_BASE64" | base64 --decode -o "$PLIST"
+          plutil -lint "$PLIST"
+          if grep -q "REPLACE" "$PLIST"; then
+            echo "::error::GoogleService-Info.plist still has placeholder values."
+            exit 1
+          fi
+
       - name: Generate Xcode Project
         run: |
           xcodegen generate --spec project.yml
@@ -238,17 +255,8 @@ jobs:
             --apiIssuer "$APP_STORE_CONNECT_ISSUER_ID"
           echo "✓ Successfully submitted to App Store Connect / TestFlight."
 
-      - name: Upload IPA Artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: GemIDScanner-ipa
-          path: gem-id-scanner-ios/build/ipa/*.ipa
-          if-no-files-found: ignore
-          retention-days: 14
-
       - name: Cleanup Secrets & Keychain
         if: always()
         run: |
           security delete-keychain "$RUNNER_TEMP/app-signing.keychain-db" 2>/dev/null || true
-          rm -rf ~/.appstoreconnect/private_keys build/asc_api_key.json
+          rm -rf ~/.appstoreconnect/private_keys build/asc_api_key.json GemIDScanner/Resources/GoogleService-Info.plist

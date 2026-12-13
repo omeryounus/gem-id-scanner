@@ -216,7 +216,11 @@ public struct CorrectionQueueView: View {
         Task {
             let result = await feedbackService.syncPendingCorrections()
             withAnimation {
-                syncToastMessage = "Successfully synced \(result.synced) correction\(result.synced == 1 ? "" : "s")!"
+                if let error = feedbackService.lastSyncError, result.synced == 0 {
+                    syncToastMessage = error
+                } else {
+                    syncToastMessage = "Synced \(result.synced) correction\(result.synced == 1 ? "" : "s")."
+                }
             }
             try? await Task.sleep(nanoseconds: 2_500_000_000)
             withAnimation {

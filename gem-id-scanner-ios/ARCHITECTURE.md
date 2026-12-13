@@ -1,6 +1,6 @@
 # System Architecture & Technical Specifications 🏛️
 
-**Gem ID Scanner** is a SwiftUI and SwiftData iOS app. Stage 1 is an on-device color shortlist. Stage 2 calls Firebase AI Logic at runtime: Apple's Foundation Model when the device can run it, and Gemini when it cannot or when the on-device rank is too uncertain. This document matches the code. The catalog holds about 60 species.
+**Gem ID Scanner** is a SwiftUI and SwiftData iOS app. Stage 1 is an on-device color shortlist. Stage 2 calls Firebase AI Logic at runtime: Gemini looks at the photo when the user has allowed photo sharing, and Apple's Foundation Model ranks a color brief only when Gemini cannot answer or photo sharing is off. This document matches the code. The catalog holds about 60 species.
 
 ---
 
@@ -40,26 +40,35 @@ The application follows an **MVVM + Coordinator** architectural pattern with uni
 
 The two stages run in sequence. Stage 1 never calls a language model. Stage 2 always goes through Firebase AI Logic when a real `GoogleService-Info.plist` is in the app bundle. Without that file the app keeps the color shortlist and says why.
 
-Firebase AI Logic's on-device hybrid path accepts text only, so the iPhone ranks a measured color sentence in that session and does not attach the JPEG there. The photograph is still sent to Gemini through a separate Firebase AI Logic call on every configured scan. The on-device rank is kept only when Gemini does not return a catalog identification. `cloud_escalation_threshold` (default 0.55, Remote Config) is the Chrome rule for skipping that upload. The iPhone does not use it to hold the photo back.
+A scan makes one model call in the normal case.
+
+1. **Quality gate.** A blurry or dark photo stops before any model call. The user can retake it or choose Scan Anyway.
+2. **Photo consent.** Before the first scan, a sheet asks whether photos may be sent to Google Gemini through Firebase AI Logic. The choice is stored and can be changed in Settings.
+3. **Gemini vision.** With consent, the JPEG (downscaled to 1536 px on the long edge) goes to Gemini with a response schema that limits species names to the catalog. A name that still does not resolve to a catalog species is treated as no answer.
+4. **Fallback.** Without consent, or when Gemini fails, Firebase AI Logic's hybrid session ranks a measured color sentence on device. No photo is attached there. If that also gives no catalog answer, the app shows the color shortlist with no scores on the lookalikes.
+
+Only a scan that reached a cloud model counts against the free daily allowance. `cloud_escalation_threshold` (Remote Config) is still read by the Chrome app and is not used on iOS.
 
 ```
 [Captured Frame / Photo]
           │
           ▼
-[Camera Quality Gate]
+[Camera Quality Gate] ── poor photo → Retake or Scan Anyway
           │
           ▼
 [Stage 1: on-device color histogram shortlist]
           │
           ▼
-[Firebase AI Logic hybrid session — text brief only]
-          │
-          ▼
-[Firebase AI Logic cloud Gemini, JPEG attached]
-          │
-          ├── catalog JSON returned → that rank, photo left the iPhone
-          │
-          └── no catalog rank → keep the on-device color rank
+[Photo sharing allowed?]
+     │ yes                         │ no
+     ▼                             │
+[Gemini vision, catalog schema]    │
+     │ catalog answer              │
+     │ → that rank                 ▼
+     └── no answer ──→ [hybrid session, color brief only]
+                                   │
+                                   ├── catalog answer → that rank (capped at 70% on device)
+                                   └── none → color shortlist
                    │
                    ▼
         [IdentificationCoordinator merge, cap 96%]
@@ -87,12 +96,21 @@ Non-destructive optical imaging cannot determine internal chemical bonding or is
 
 Let $C_1$ and $M_1$ be the Stage 1 color-shortlist score and name, and $C_2$ and $M_2$ the Stage 2 score and name. An on-device text rank is capped at 0.70 before the merge, because that model never saw the photo. Cloud vision is capped at 0.96.
 
-1. **Same species ($M_1$ equals $M_2$, case-insensitive)**:
-   merged = min(0.35 * C1 + 0.65 * C2, 0.96). The primary name is the Stage 1 name.
-2. **Different species**:
-   merged = min(min(C1, C2), 0.78). The primary name is whichever stage scored higher.
+1. **Gemini saw the photo** (`cloud_vision`): merged = min(C2, 0.96) and the primary name is $M_2$. The color shortlist does not change a vision answer.
+2. **Text rank or shortlist, same species as Stage 1**: merged = min(0.35 * C1 + 0.65 * C2, 0.96).
+3. **Text rank, different species**: merged = min(min(C1, C2), 0.78). The primary name is whichever stage scored higher.
 
-Confirmed (85–96%) should come from agreement with a cloud-vision rank, or from a merge that clears that band. A color-brief rank alone is not treated as confirmed.
+Runner-up candidates are only names a model returned with a score, and never score above the top pick. Catalog lookalikes are shown separately without a percentage.
+
+### Confidence calibration
+
+Gemini's confidence is its own estimate, not a measured accuracy. Remote Config key `confidence_calibration` can hold a JSON map from raw to calibrated confidence, built from a labeled benchmark:
+
+```json
+{"model": "gemini-3.5-flash-lite", "promptSHA256": "<AppleVisionService.promptSHA256>", "points": [[0.0, 0.0], [0.8, 0.6], [0.96, 0.85]]}
+```
+
+The app applies it only when the model name and prompt hash match the running build, and when the points rise steadily. Otherwise it uses raw confidence. Until a map is published, the confidence bands above are the model's self-report.
 
 ---
 
@@ -134,7 +152,7 @@ When a user selects *"None of these match"* or overrides a prediction:
    - Timestamp & UUID
 2. The item is saved to local device storage (`UserDefaults` JSON array) for offline resilience.
 3. From [`CorrectionQueueView.swift`](GemIDScanner/Sources/Views/CorrectionQueueView.swift) the user can sync the queue. If Firebase is configured and **Contribute to AI Improvement** is on, `CorrectionCloudSync` signs in with anonymous Authentication and writes `corrections/{id}` in Firestore. The document holds labels only. Photo bytes stay on the device. Rules are in [`firebase/firestore.rules`](../gem-id-scanner-backend/firebase/firestore.rules).
-4. If Firebase is not configured and a webhook URL was set, the older webhook upload still runs. A local zip export can still include the JPEGs. That file never leaves the device unless the user shares it.
+4. Nothing syncs unless Firebase is configured and **Contribute to AI Improvement** is on. Only the corrections Firestore accepted are marked synced. A local zip export can still include the JPEGs. That file never leaves the device unless the user shares it.
 
 ---
 

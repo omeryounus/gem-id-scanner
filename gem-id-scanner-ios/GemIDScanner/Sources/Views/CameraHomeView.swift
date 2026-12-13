@@ -19,6 +19,8 @@ public struct CameraHomeView: View {
     @State private var activeResult: IdentificationResult?
     @State private var activeCapturedImage: UIImage?
     @State private var dismissalWarnings: Bool = false
+    @State private var showPhotoConsent = false
+    @State private var pendingConsentImage: UIImage?
     
     public init() {}
     
@@ -195,7 +197,9 @@ public struct CameraHomeView: View {
             }
             .navigationDestination(isPresented: $showAnalyzing) {
                 AnalyzingView(image: activeCapturedImage) { result in
-                    allowance.recordScan()
+                    if result.consumedCloudScan {
+                        allowance.recordScan()
+                    }
                     self.activeResult = result
                     self.showAnalyzing = false
                     if result.confidenceBand == .bestGuesses {
@@ -218,10 +222,30 @@ public struct CameraHomeView: View {
             .sheet(isPresented: $showPaywallSheet) {
                 PaywallView()
             }
+            .sheet(isPresented: $showPhotoConsent, onDismiss: {
+                // Swiping the sheet away is not a choice; nothing is sent until one is made.
+                if CloudPhotoConsent.current != .undecided, let image = pendingConsentImage {
+                    pendingConsentImage = nil
+                    processImageScan(image: image)
+                } else {
+                    pendingConsentImage = nil
+                }
+            }) {
+                CloudPhotoConsentSheet { choice in
+                    CloudPhotoConsent.record(choice)
+                    showPhotoConsent = false
+                }
+                .interactiveDismissDisabled()
+            }
         }
     }
     
     private func processImageScan(image: UIImage) {
+        guard CloudPhotoConsent.current != .undecided else {
+            pendingConsentImage = image
+            showPhotoConsent = true
+            return
+        }
         guard allowance.canPerformScan() else {
             showPaywallSheet = true
             return
