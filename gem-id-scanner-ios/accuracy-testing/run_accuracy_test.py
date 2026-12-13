@@ -240,9 +240,21 @@ def is_mineral_match(candidate: str, target: str) -> bool:
 
 
 def get_mineral_family(name: str) -> str:
-    """Retrieve the geological mineral family."""
+    """Retrieve the geological mineral family.
+
+    Names with a leading variety or treatment word ("Green Jade", "Heat Treated
+    Amethyst", "Green Tourmaline") fall back to the longest known name they end
+    with, so they don't score as "Unknown" and hide a family hit.
+    """
     norm = normalize_mineral_name(name)
-    return MINERAL_FAMILIES.get(norm, "Unknown")
+    if norm in MINERAL_FAMILIES:
+        return MINERAL_FAMILIES[norm]
+    words = norm.split()
+    for start in range(1, len(words)):
+        tail = " ".join(words[start:])
+        if tail in MINERAL_FAMILIES:
+            return MINERAL_FAMILIES[tail]
+    return "Unknown"
 
 
 def check_lookalike_twin_named(true_label: str, candidates: List[str], twin_field: str = "") -> bool:
