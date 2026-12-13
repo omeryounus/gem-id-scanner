@@ -64,7 +64,8 @@ export function RecordDialog({ open, onOpenChange, initial }) {
 
   const submit = async (e) => {
     e.preventDefault();
-    const { id, created_at, updated_at, source, ...rest } = v;
+    // Leave out fields the server owns (photo URLs, sharing, map pin, bench runs).
+    const { id, created_at, updated_at, source, photo_url, share_token, show_location, shared_at, bench_runs, lat, lng, geo_label, geo_q, geo_manual, ...rest } = v;
     const body = { ...rest, weight: v.weight === "" ? null : Number(v.weight) };
     try {
       await save.mutateAsync(editing ? { id, ...body } : body);

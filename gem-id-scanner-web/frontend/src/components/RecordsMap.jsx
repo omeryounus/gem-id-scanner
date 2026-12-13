@@ -56,7 +56,12 @@ export function RecordsMap({ records }) {
 
   useEffect(() => {
     if (!records.some((r) => r.location && r.lat == null)) return;
-    api.post("/records/geocode").then(({ data }) => data.updated && qc.invalidateQueries({ queryKey: ["records"] }));
+    api.post("/records/geocode").then(({ data }) => {
+      const refresh = () => qc.invalidateQueries({ queryKey: ["records"] });
+      if (data.updated) refresh();
+      // The hosted backend looks places up after replying, about one per second.
+      if (data.queued) setTimeout(refresh, 1200 * data.queued + 1000);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 

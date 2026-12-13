@@ -32,7 +32,7 @@ export const ENGINES = [
   { id: "on_device", label: "On-device", note: "Firebase AI Logic · Gemini Nano in this browser. The photo stayed on this computer." },
   { id: "cloud_text", label: "Cloud text", note: "Firebase AI Logic · Gemini ranked the on-device colour brief. The photo stayed on this computer." },
   { id: "cloud_vision", label: "Cloud vision", note: "Firebase AI Logic · Gemini examined the photo." },
-  { id: "shortlist", label: "Shortlist", note: "Colour shortlist only. No model returned a catalog rank." },
+  { id: "shortlist", label: "Shortlist", note: "Colour shortlist only. No model returned a catalog rank, so these are colour matches with no confidence." },
 ];
 
 export const engineSummary = (engine, model) => {

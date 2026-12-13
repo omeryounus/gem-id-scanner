@@ -7,13 +7,15 @@ import { Eyebrow, Panel, Pips } from "@/components/Bits";
 import { useAnalyses, useIdentify, useUsage } from "@/lib/queries";
 import { prepareImage } from "@/lib/image";
 import { errMsg, fileUrl } from "@/lib/api";
-import { firebaseConfigured } from "@/lib/firebaseApp";
+import { firebaseAI, firebaseConfigured } from "@/lib/firebaseApp";
 import { primeDeviceModel } from "@/lib/hybridIdentify";
 import { useLocalPhoto } from "@/lib/localPhotos";
+import { PHOTO_CONSENT, getPhotoConsent, setPhotoConsent, usePhotoConsent } from "@/lib/photoConsent";
+import { PhotoConsentDialog } from "@/components/PhotoConsentDialog";
 import { cn } from "@/lib/utils";
 
 const STEPS = firebaseConfigured
-  ? ["Reading pixels", "Measuring colour", "Firebase AI Logic · Gemini Nano first", "Cloud Gemini if that rank is unsure"]
+  ? ["Reading pixels", "Measuring colour", "Firebase AI Logic · Gemini", "Ranking catalog candidates"]
   : ["Reading pixels", "Measuring colour shortlist", "Colour shortlist only", "Ranking candidates"];
 
 const Scanning = ({ preview }) => {
@@ -98,7 +100,7 @@ const Tips = () => (
 
 const RecentPhoto = ({ analysis }) => {
   const local = useLocalPhoto(analysis.photo_path ? null : analysis.id);
-  const src = analysis.photo_path ? fileUrl(analysis.photo_path) : local;
+  const src = analysis.photo_path ? fileUrl(analysis.photo_path, analysis.photo_url) : local;
   if (!src) return <div className="grid-bench aspect-square w-full" />;
   return <img src={src} alt="" loading="lazy" className="aspect-square w-full object-cover transition-transform duration-500 group-hover:scale-105" />;
 };
@@ -129,10 +131,12 @@ export default function IdentifyPage() {
   const { data: u } = useUsage();
   const identify = useIdentify();
   const [preview, setPreview] = useState(null);
+  const [pendingFile, setPendingFile] = useState(null);
+  const photoConsent = usePhotoConsent();
   const out = u && u.scans_today >= u.scan_limit;
   const busy = identify.isPending;
 
-  const run = useCallback(
+  const scan = useCallback(
     async (file) => {
       if (busy || out) return;
       primeDeviceModel();
@@ -148,6 +152,26 @@ export default function IdentifyPage() {
     },
     [busy, out, identify, navigate],
   );
+
+  // Before the first photo could reach Google Gemini, ask once and remember the answer.
+  const run = useCallback(
+    (file) => {
+      if (busy || out) return;
+      if (firebaseConfigured && !getPhotoConsent() && firebaseAI()) {
+        setPendingFile(file);
+        return;
+      }
+      scan(file);
+    },
+    [busy, out, scan],
+  );
+
+  const choosePhotoConsent = (choice) => {
+    const file = pendingFile;
+    setPendingFile(null);
+    setPhotoConsent(choice);
+    if (file) scan(file);
+  };
 
   useEffect(() => {
     const onPaste = (e) => {
@@ -201,13 +225,19 @@ export default function IdentifyPage() {
           {!firebaseConfigured && (
             <Panel className="p-5" data-testid="identify-vision-offline">
               <div className="flex items-center gap-2 text-sm font-medium"><CloudOff className="h-4 w-4 text-primary" /> Firebase AI Logic is not configured</div>
-              <p className="mt-1 text-sm text-muted-foreground">Scans use the colour shortlist until this browser has the Firebase web config. A configured Chrome scan asks Gemini Nano first and sends the photo to Gemini only when that rank is unsure.</p>
+              <p className="mt-1 text-sm text-muted-foreground">Scans use the colour shortlist until this browser has the Firebase web config. A configured scan sends the photo to Google Gemini only if you allow it.</p>
             </Panel>
           )}
           {firebaseConfigured && (
             <Panel className="p-5" data-testid="identify-hybrid-status">
               <div className="text-sm font-medium">Hybrid identification</div>
-              <p className="mt-1 text-sm text-muted-foreground">Chrome asks Gemini Nano to rank the colour brief. The photo goes to Gemini only when that rank is missing or below the Remote Config threshold.</p>
+              <p className="mt-1 text-sm text-muted-foreground" data-testid="identify-photo-route">
+                {photoConsent === PHOTO_CONSENT.ALLOW
+                  ? "Each scan makes one Gemini vision call on the photo. Gemini Nano answers first only when it is already on this computer and the Remote Config threshold is within its 70% cap."
+                  : photoConsent === PHOTO_CONSENT.DENY
+                    ? "Photos stay on this computer. Gemini ranks the measured colours only: Gemini Nano here when Chrome has it, otherwise text in Google's cloud."
+                    : "Your first scan asks whether photos may go to Google Gemini. Until then, no photo is sent."}
+              </p>
             </Panel>
           )}
           <Tips />
@@ -215,7 +245,9 @@ export default function IdentifyPage() {
             <Eyebrow className="mb-2">Privacy</Eyebrow>
             <p className="text-sm text-muted-foreground">
               {firebaseConfigured
-                ? "A confident Gemini Nano rank stays in this browser. The photo is sent to Gemini through Firebase AI Logic only when that rank is unsure or Nano is unavailable. This page never holds a model API key."
+                ? photoConsent === PHOTO_CONSENT.ALLOW
+                  ? "You allowed photos to go to Google Gemini through Firebase AI Logic. Each photo is re-encoded first, so location and camera details stay here. This page never holds a model API key."
+                  : "Photos stay on this computer and never reach Gemini; only the measured colours are ranked. Location and camera details are always removed before any upload. This page never holds a model API key."
                 : "Firebase is not configured, so this scan uploads the photo to the Field Bench server and ranks it by colour only. No model sees it, and this page never holds a model API key."}{" "}
               <Link to="/privacy" viewTransition className="text-primary underline-offset-4 hover:underline">Details</Link>
             </p>
@@ -226,6 +258,7 @@ export default function IdentifyPage() {
         </div>
       </div>
       <Recent />
+      <PhotoConsentDialog open={Boolean(pendingFile)} onChoose={choosePhotoConsent} onCancel={() => setPendingFile(null)} />
     </div>
   );
 }

@@ -79,5 +79,13 @@ module.exports = {
       return webpackConfig;
     },
   },
+  jest: {
+    configure: {
+      // Same "@/..." alias as webpack above, so tests import modules the way the app does.
+      moduleNameMapper: {
+        "^@/(.*)$": "<rootDir>/src/$1",
+      },
+    },
+  },
   devServer: (devServerConfig) => makeDevServerV5Compatible(devServerConfig),
 };

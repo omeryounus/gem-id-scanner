@@ -36,7 +36,11 @@ const loadMap = (name) => {
 };
 
 const nowIso = () => new Date().toISOString();
-const today = () => nowIso().slice(0, 10);
+// The local calendar day, so the daily scan limit resets at local midnight like iOS.
+const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
 const uuid = () => crypto.randomUUID();
 
 // ---------- photos ----------
@@ -94,11 +98,10 @@ function bandFor(conf) {
 }
 
 function shortlistCandidates(shortlist) {
-  const topScore = shortlist[0]?.score || 1;
   return shortlist
     .filter((s) => MINERAL_INDEX[s.id])
     .slice(0, 5)
-    .map((s) => ({ id: s.id, confidence: (0.45 * s.score) / topScore, why: "Colour match against catalog palette" }));
+    .map((s) => ({ id: s.id, confidence: 0, why: "Colour match only" }));
 }
 
 // ---------- errors ----------
@@ -294,12 +297,18 @@ async function route(config) {
     const rows = load("analyses");
     const doc = rows.find((a) => a.photo_id === id);
     if (!doc) fail(config, 404, "Photo not found");
+    const path = doc.photo_path;
     doc.photo_path = null;
     store("analyses", rows);
+    store("records", load("records").map((r) => (path && r.photo_path === path ? { ...r, photo_path: null, photo_id: null } : r)));
     return { ok: true };
   }
 
   if (method === "get" && head === "records") return withPhotos(attachRuns(load("records")), "photo_path");
+  if (head === "records" && sub === "share") {
+    if (!load("records").some((r) => r.id === id)) fail(config, 404, "Record not found");
+    fail(config, 501, "Public share links need the hosted backend. This build keeps your collection in this browser.");
+  }
   if (method === "post" && head === "records" && id === "geocode") {
     const rows = load("records");
     let updated = 0;
@@ -316,6 +325,14 @@ async function route(config) {
     if (rows.length >= SAVE_LIMIT) fail(config, 429, `Limit reached: ${SAVE_LIMIT} saved specimens`);
     const body = parseBody(config.data);
     if (body.mineral_id && !MINERAL_INDEX[body.mineral_id]) fail(config, 400, "Unknown mineral");
+    // Same rule as the server: a photo or analysis must be one of this browser's own.
+    const analyses = load("analyses");
+    let photo = null;
+    if (body.photo_id || body.photo_path) {
+      photo = analyses.find((a) => a.photo_path && (body.photo_id ? a.photo_id === body.photo_id : a.photo_path === body.photo_path));
+      if (!photo) fail(config, 400, "Unknown photo");
+    }
+    if (body.analysis_id && !analyses.some((a) => a.id === body.analysis_id)) fail(config, 400, "Unknown analysis");
     const doc = {
       notes: "",
       weight: null,
@@ -327,6 +344,8 @@ async function route(config) {
       analysis_id: null,
       photo_path: null,
       ...body,
+      photo_id: photo ? photo.photo_id : null,
+      photo_path: photo ? photo.photo_path : null,
       tags: cleanTags(body.tags),
       id: uuid(),
       source: "web",

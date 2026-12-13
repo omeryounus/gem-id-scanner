@@ -61,6 +61,20 @@ export const useSaveRecord = () => {
   return useMutation({
     mutationFn: ({ id, ...body }) =>
       (id ? api.patch(`/records/${id}`, body) : api.post("/records", body)).then((r) => r.data),
+    onSuccess: (_data, vars) => {
+      inv();
+      // A hosted backend places the location on the map after it replies.
+      if (!localMode && vars?.location) setTimeout(inv, 2500);
+    },
+  });
+};
+
+/** Create or update a record's public link ({ id, showLocation }), or revoke it ({ id, share: false }). */
+export const useShareRecord = () => {
+  const inv = useInvalidate("records");
+  return useMutation({
+    mutationFn: ({ id, share = true, showLocation = false }) =>
+      (share ? api.post(`/records/${id}/share`, { show_location: showLocation }) : api.delete(`/records/${id}/share`)).then((r) => r.data),
     onSuccess: inv,
   });
 };

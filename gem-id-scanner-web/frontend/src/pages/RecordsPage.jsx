@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { BenchHistory, LatestRunChip } from "@/components/BenchHistory";
-import { Plus, Star, MapPin, Scale, Pencil, Trash2, Search, BadgeCheck, CircleHelp, CircleAlert, Smartphone, Download, FileSpreadsheet, Printer, List, Map as MapIcon } from "lucide-react";
+import { Plus, Star, MapPin, Scale, Pencil, Trash2, Search, BadgeCheck, CircleHelp, CircleAlert, Smartphone, Download, FileSpreadsheet, Printer, List, Map as MapIcon, Share2, Copy } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { RecordsMap } from "@/components/RecordsMap";
@@ -10,11 +10,13 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Switch } from "@/components/ui/switch";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { PageHeader, Panel, Eyebrow, SourceBadge } from "@/components/Bits";
 import { RecordDialog } from "@/components/RecordDialog";
-import { useDeleteRecord, useMinerals, useRecords, useSaveRecord, useUsage } from "@/lib/queries";
-import { fileUrl } from "@/lib/api";
+import { useDeleteRecord, useMinerals, useRecords, useSaveRecord, useShareRecord, useUsage } from "@/lib/queries";
+import { errMsg, fileUrl, localMode } from "@/lib/api";
 import { cn } from "@/lib/utils";
 
 export const EMPTY_COPY = "Saves that exist only on an iPhone stay on that iPhone until the iOS app posts them.";
@@ -25,7 +27,7 @@ const STATUS = {
   disputed: { label: "Disputed", Icon: CircleAlert, cls: "text-red-300 border-red-400/30 bg-red-400/10" },
 };
 
-const RecordCard = ({ r, onEdit, onDelete, onFav, highlight }) => {
+const RecordCard = ({ r, onEdit, onDelete, onFav, onShare, highlight }) => {
   const s = STATUS[r.confirmed] || STATUS.unconfirmed;
   const [history, setHistory] = useState(false);
   const { data: minerals = [] } = useMinerals();
@@ -33,7 +35,7 @@ const RecordCard = ({ r, onEdit, onDelete, onFav, highlight }) => {
   return (
     <Panel id={`record-${r.id}`} className={cn("rise group flex scroll-mt-24 gap-4 p-4 transition-colors hover:border-ink/20", highlight && "border-primary ring-2 ring-primary/30")} data-testid={`record-card-${r.id}`}>
       {r.photo_path ? (
-        <img src={fileUrl(r.photo_path)} alt="" className="h-20 w-20 shrink-0 rounded-lg object-cover" />
+        <img src={fileUrl(r.photo_path, r.photo_url)} alt="" className="h-20 w-20 shrink-0 rounded-lg object-cover" />
       ) : (
         <div className="grid-bench grid h-20 w-20 shrink-0 place-items-center rounded-lg border border-border font-display text-2xl text-primary">{r.name[0]}</div>
       )}
@@ -53,6 +55,7 @@ const RecordCard = ({ r, onEdit, onDelete, onFav, highlight }) => {
           {r.weight != null && <span className="inline-flex items-center gap-1 font-mono"><Scale className="h-3 w-3" />{r.weight} {r.weight_unit}</span>}
           {r.location && <span className="inline-flex items-center gap-1"><MapPin className="h-3 w-3" />{r.location}</span>}
           <SourceBadge source={r.source} />
+          {r.share_token && <span className="inline-flex items-center gap-1 rounded-md border border-primary/30 px-1.5 py-0.5 font-mono text-[10px] uppercase text-primary" data-testid={`record-shared-${r.id}`}><Share2 className="h-3 w-3" />Shared</span>}
           <LatestRunChip runs={r.bench_runs} expanded={history} onClick={() => setHistory(!history)} testid={`record-bench-chip-${r.id}`} />
         </div>
         {history && <BenchHistory runs={r.bench_runs} className="rise mt-3 rounded-lg border border-border p-3" />}
@@ -60,12 +63,74 @@ const RecordCard = ({ r, onEdit, onDelete, onFav, highlight }) => {
         <div className="mt-2 flex flex-wrap items-center gap-1.5">
           {r.tags.map((t) => <span key={t} className="rounded-full bg-ink/[0.05] px-2 py-0.5 font-mono text-[10.5px] text-muted-foreground">#{t}</span>)}
           <div className="ml-auto flex gap-1 opacity-100 transition-opacity md:opacity-0 md:group-hover:opacity-100 md:group-focus-within:opacity-100">
+            <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => onShare(r)} aria-label="Share" data-testid={`record-share-${r.id}`}><Share2 className="h-3.5 w-3.5" /></Button>
             <Button size="icon" variant="ghost" className="h-8 w-8" onClick={() => onEdit(r)} aria-label="Edit" data-testid={`record-edit-${r.id}`}><Pencil className="h-3.5 w-3.5" /></Button>
             <Button size="icon" variant="ghost" className="h-8 w-8 hover:text-red-400" onClick={() => onDelete(r)} aria-label="Delete" data-testid={`record-delete-${r.id}`}><Trash2 className="h-3.5 w-3.5" /></Button>
           </div>
         </div>
       </div>
     </Panel>
+  );
+};
+
+const specimenLink = (token) => `${window.location.origin}/s/${token}`;
+
+const ShareDialog = ({ record, onOpenChange }) => {
+  const share = useShareRecord();
+  const [showLocation, setShowLocation] = useState(false);
+  useEffect(() => {
+    if (record) setShowLocation(Boolean(record.show_location));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [record?.id]);
+  const token = record?.share_token;
+  const link = token ? specimenLink(token) : "";
+  const run = (vars, done) =>
+    share.mutate({ id: record.id, ...vars }, { onSuccess: () => toast.success(done), onError: (e) => toast.error(errMsg(e, "Could not change sharing")) });
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      toast.success("Link copied");
+    } catch {
+      toast.error("Copy failed. Select the link and copy it.");
+    }
+  };
+  return (
+    <Dialog open={!!record} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-md" data-testid="share-dialog">
+        <DialogHeader>
+          <DialogTitle className="font-display text-2xl">Share “{record?.name}”</DialogTitle>
+          <DialogDescription>Anyone with the link sees the label, species, form, weight, tags and bench results. Notes always stay private.</DialogDescription>
+        </DialogHeader>
+        {localMode ? (
+          <p className="text-sm text-muted-foreground" data-testid="share-local-note">Public links need the hosted backend. This build keeps your collection in this browser.</p>
+        ) : (
+          <div className="space-y-3">
+            <label className="flex items-center justify-between gap-3 rounded-md border border-input px-3 py-2">
+              <span className="text-sm">Show where you got it{record?.location ? ` (${record.location})` : ""}</span>
+              <Switch checked={showLocation} onCheckedChange={setShowLocation} data-testid="share-location-switch" />
+            </label>
+            {token ? (
+              <div className="flex gap-2">
+                <Input readOnly value={link} onFocus={(e) => e.target.select()} className="font-mono text-xs" data-testid="share-link" />
+                <Button type="button" variant="outline" size="icon" onClick={copy} aria-label="Copy link" data-testid="share-copy"><Copy className="h-4 w-4" /></Button>
+              </div>
+            ) : (
+              <p className="text-xs text-muted-foreground">Not shared. The record has no public link and its label prints without a QR code.</p>
+            )}
+          </div>
+        )}
+        <DialogFooter className="gap-2 pt-2">
+          {!localMode && token && (
+            <Button type="button" variant="ghost" className="hover:text-red-400" disabled={share.isPending} onClick={() => run({ share: false }, "Sharing stopped. The old link no longer works.")} data-testid="share-stop">Stop sharing</Button>
+          )}
+          {!localMode && (
+            <Button type="button" disabled={share.isPending || (!!token && showLocation === Boolean(record?.show_location))} onClick={() => run({ showLocation }, token ? "Sharing updated" : "Link created")} data-testid="share-submit">
+              {token ? "Update" : "Create link"}
+            </Button>
+          )}
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 };
 
@@ -84,6 +149,7 @@ export default function RecordsPage() {
   const del = useDeleteRecord();
   const [edit, setEdit] = useState(null);
   const [toDelete, setToDelete] = useState(null);
+  const [sharingId, setSharingId] = useState(null);
   const [q, setQ] = useState("");
   const [view, setView] = useState("all");
   const [tag, setTag] = useState(null);
@@ -165,18 +231,19 @@ export default function RecordsPage() {
             <RecordsMap records={shown} />
           ) : (
             <div className="grid gap-3 md:grid-cols-2" data-testid="records-list">
-              {shown.map((r) => <RecordCard key={r.id} r={r} onEdit={setEdit} onDelete={setToDelete} onFav={fav} highlight={r.id === focus} />)}
+              {shown.map((r) => <RecordCard key={r.id} r={r} onEdit={setEdit} onDelete={setToDelete} onFav={fav} onShare={(x) => setSharingId(x.id)} highlight={r.id === focus} />)}
             </div>
           )}
           {!shown.length && <p className="py-10 text-center text-sm text-muted-foreground">No records match.</p>}
         </>
       )}
       <RecordDialog open={!!edit} onOpenChange={(o) => !o && setEdit(null)} initial={edit} />
+      <ShareDialog record={sharingId ? data.find((r) => r.id === sharingId) : null} onOpenChange={(o) => !o && setSharingId(null)} />
       <AlertDialog open={!!toDelete} onOpenChange={(o) => !o && setToDelete(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>Delete “{toDelete?.name}”?</AlertDialogTitle>
-            <AlertDialogDescription>This frees one of your 20 save slots. The photo stays in your gallery.</AlertDialogDescription>
+            <AlertDialogDescription>This frees one of your 20 save slots. The photo stays in your gallery.{toDelete?.share_token && " Its public link stops working."}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel data-testid="record-delete-cancel">Keep</AlertDialogCancel>

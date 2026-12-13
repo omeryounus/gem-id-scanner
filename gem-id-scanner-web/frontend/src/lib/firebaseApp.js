@@ -43,7 +43,7 @@ export function firebaseAI() {
     return null;
   }
   if (debug) {
-    self.FIREBASE_APPCHECK_DEBUG_TOKEN = debug === "true" ? true : debug;
+    window.FIREBASE_APPCHECK_DEBUG_TOKEN = debug === "true" ? true : debug;
   }
   app = getApps()[0] || initializeApp(config);
   initializeAppCheck(app, {
@@ -59,7 +59,9 @@ export async function hybridSettings() {
   if (!firebaseConfigured || !firebaseAI()) return FALLBACK;
   try {
     const remote = getRemoteConfig(app);
-    remote.settings.minimumFetchIntervalMillis = 0;
+    // Fetch on every load only while developing. Production keeps the SDK's
+    // cached values for 12 hours, so each visit does not hit Remote Config.
+    remote.settings.minimumFetchIntervalMillis = process.env.NODE_ENV === "development" ? 0 : 12 * 60 * 60 * 1000;
     remote.defaultConfig = {
       gemini_model_name: FALLBACK.modelName,
       cloud_escalation_threshold: String(FALLBACK.threshold),
@@ -74,4 +76,14 @@ export async function hybridSettings() {
   } catch {
     return FALLBACK;
   }
+}
+
+/**
+ * The Firebase app for Auth, or null without Firebase config. App Check is set
+ * up first when firebaseAI() can, so later calls share one initialised app.
+ */
+export function firebaseApp() {
+  if (!firebaseConfigured) return null;
+  firebaseAI();
+  return getApps()[0] || initializeApp(config);
 }
