@@ -8,12 +8,14 @@ import SwiftUI
 ///   ranks the color brief and is kept only when Gemini does not answer.
 ///
 /// Merge Rules:
-/// - Agreement: When Stage 1 and Stage 2 predict the same mineral, the confidence score is
-///   calculated as a weighted average and capped at a maximum of 96% (0.96) to reflect
-///   the gemological limitation that non-destructive optical scans cannot reach 100%.
-/// - Disagreement: When Stage 1 and Stage 2 predict different minerals, merged confidence
-///   is automatically lowered to the 'Likely' (55-84%) or 'Best Guesses' (<55%) bands,
-///   and top lookalike separating tests are promoted for physical verification.
+/// - Gemini saw the photo (`cloud_vision`): its catalog answer is used as is, with its
+///   confidence passed through the Remote Config calibration map and capped at 96%.
+///   The color shortlist does not change it.
+/// - Text rank or shortlist, agreeing with Stage 1: weighted average (0.35 Stage 1,
+///   0.65 Stage 2), capped at 96%.
+/// - Text rank disagreeing with Stage 1: the lower of the two scores, capped at 78%.
+/// - Runner-up candidates are only ones a model returned with a score. Catalog
+///   lookalikes are shown separately, without a percentage.
 @MainActor
 public final class IdentificationCoordinator: ObservableObject {
     public static let shared = IdentificationCoordinator()
@@ -58,19 +60,33 @@ public final class IdentificationCoordinator: ObservableObject {
     }
     
     /// Executes the complete end-to-end identification workflow.
-    public func identify(image: UIImage) async throws -> IdentificationResult {
+    ///
+    /// Throws `IdentificationError.poorImageQuality` before any model call when the
+    /// photo is too dark, too bright or blurry, unless `allowLowQuality` is set.
+    public func identify(image: UIImage, allowLowQuality: Bool = false) async throws -> IdentificationResult {
         isAnalyzing = true
         errorMessage = nil
+        defer { isAnalyzing = false }
         
         // 1. Quality Check
         analysisStep = .assessingQuality
         let qualityAssessment = CameraService.evaluateImageQuality(image: image)
+        if !qualityAssessment.isAcceptable && !allowLowQuality {
+            analysisStep = .idle
+            throw IdentificationError.poorImageQuality(qualityAssessment.summary ?? "The photo is hard to read.")
+        }
         
         // 2. Stage 1 On-Device Optical Analyzer (<100ms)
         analysisStep = .runningStage1OnDevice
-        let stage1 = try await coreMLService.classify(image: image)
+        let stage1: Stage1Inference
+        do {
+            stage1 = try await coreMLService.classify(image: image)
+        } catch {
+            analysisStep = .idle
+            throw error
+        }
         
-        // 3. Stage 2 Firebase AI Logic (on-device text, then cloud vision if needed)
+        // 3. Stage 2 Firebase AI Logic (cloud vision first, on-device text rank as fallback)
         analysisStep = .runningStage2OnDevice
         let stage2: Stage2Inference
         do {
@@ -98,24 +114,25 @@ public final class IdentificationCoordinator: ObservableObject {
         // 4. Two-Stage Confidence Merge Logic
         analysisStep = .mergingConfidence
         
-        let result = mergeTwoStagePredictions(
+        let result = Self.mergeTwoStagePredictions(
             stage1: stage1,
             stage2: stage2,
-            qualityNotice: qualityAssessment.summary
+            qualityNotice: qualityAssessment.summary,
+            database: database
         )
         
         self.lastResult = result
         self.analysisStep = .complete
-        self.isAnalyzing = false
         
         return result
     }
     
     // MARK: - Two-Stage Merge Engine
-    private func mergeTwoStagePredictions(
+    nonisolated static func mergeTwoStagePredictions(
         stage1: Stage1Inference,
         stage2: Stage2Inference,
-        qualityNotice: String?
+        qualityNotice: String?,
+        database: MineralDatabase
     ) -> IdentificationResult {
         let name1 = stage1.topMineralName.trimmingCharacters(in: .whitespacesAndNewlines)
         let name2 = stage2.topMineralName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -133,13 +150,13 @@ public final class IdentificationCoordinator: ObservableObject {
             mergedScore = min(stage2.score, 0.96)
             primaryName = name2
         } else if doesAgree {
-            // Agreement: weighted average favoring Stage 2 vision reasoning, capped at 96%
+            // Agreement: weighted average favoring Stage 2, capped at 96%
             let weighted = (stage1.score * 0.35) + (stage2.score * 0.65)
             mergedScore = min(weighted, 0.96)
             primaryName = name1
         } else {
-            // Disagreement: Stage 2 on-device vision takes precedence as primary,
-            // with confidence calibrated down to Likely (55-84%) or Best Guesses (<55%)
+            // Disagreement: the higher-scoring stage is primary, with confidence
+            // lowered to the smaller of the two scores and capped at 78%.
             let lowerScore = min(stage1.score, stage2.score)
             mergedScore = min(lowerScore, 0.78)
             primaryName = stage2.score >= stage1.score ? name2 : name1
@@ -147,7 +164,8 @@ public final class IdentificationCoordinator: ObservableObject {
         
         let primaryMineral = database.find(byName: primaryName)
         
-        // Build Top 3 candidate list
+        // Build the candidate list from model output only. No placeholder names
+        // and no invented percentages.
         var candidateList: [CandidateItem] = []
         
         // Candidate #1
@@ -160,28 +178,23 @@ public final class IdentificationCoordinator: ObservableObject {
         ))
         
         // Candidate #2
-        let secondaryName: String
+        var secondaryName: String?
+        var secondaryScore: Double?
         if !trustStage2Ranking {
+            // The two stages disagree; the other stage's pick is the runner-up,
+            // scored with what that stage returned.
             secondaryName = (primaryName == name1) ? name2 : name1
-        } else if let s2c2 = stage2.candidate2Name, !s2c2.isEmpty, s2c2.caseInsensitiveCompare(primaryName) != .orderedSame {
+            secondaryScore = min(min(stage1.score, stage2.score), mergedScore)
+        } else if let s2c2 = stage2.candidate2Name, !s2c2.isEmpty,
+                  s2c2.caseInsensitiveCompare(primaryName) != .orderedSame,
+                  let s2Score = stage2.candidate2Score {
             secondaryName = s2c2
-        } else {
-            secondaryName = primaryMineral?.topLookalikes.first?.mineralName ?? "Quartz"
+            secondaryScore = min(s2Score, mergedScore)
         }
         
-        if secondaryName.caseInsensitiveCompare(primaryName) != .orderedSame {
+        if let secondaryName, let secondaryScore,
+           secondaryName.caseInsensitiveCompare(primaryName) != .orderedSame {
             let secondaryMineral = database.find(byName: secondaryName)
-            let secondaryScore: Double
-            if trustStage2Ranking {
-                if let s2Score = stage2.candidate2Score {
-                    secondaryScore = min(s2Score, mergedScore - 0.15)
-                } else {
-                    secondaryScore = max(mergedScore - 0.25, 0.40)
-                }
-            } else {
-                secondaryScore = min(min(stage1.score, stage2.score), mergedScore - 0.08)
-            }
-            
             candidateList.append(CandidateItem(
                 mineralName: secondaryName,
                 score: secondaryScore,
@@ -191,34 +204,15 @@ public final class IdentificationCoordinator: ObservableObject {
             ))
         }
         
-        // Candidate #3
-        let tertiaryName: String
-        if let s2c3 = stage2.candidate3Name, !s2c3.isEmpty,
-           s2c3.caseInsensitiveCompare(primaryName) != .orderedSame,
-           s2c3.caseInsensitiveCompare(secondaryName) != .orderedSame {
-            tertiaryName = s2c3
-        } else if let tertiaryLookalike = primaryMineral?.topLookalikes.first(where: {
-            $0.mineralName.caseInsensitiveCompare(primaryName) != .orderedSame &&
-            $0.mineralName.caseInsensitiveCompare(secondaryName) != .orderedSame
-        }) {
-            tertiaryName = tertiaryLookalike.mineralName
-        } else {
-            tertiaryName = "Calcite"
-        }
-        
-        if tertiaryName.caseInsensitiveCompare(primaryName) != .orderedSame &&
-           tertiaryName.caseInsensitiveCompare(secondaryName) != .orderedSame {
-            let tertiaryMineral = database.find(byName: tertiaryName)
-            let tertiaryScore: Double
-            if let s3Score = stage2.candidate3Score {
-                tertiaryScore = min(s3Score, (candidateList.last?.score ?? mergedScore) - 0.05)
-            } else {
-                tertiaryScore = max((candidateList.last?.score ?? mergedScore) - 0.15, 0.25)
-            }
-            
+        // Candidate #3: only a model-returned name with its score.
+        if trustStage2Ranking,
+           let s2c3 = stage2.candidate3Name, !s2c3.isEmpty,
+           let s3Score = stage2.candidate3Score,
+           !candidateList.contains(where: { $0.mineralName.caseInsensitiveCompare(s2c3) == .orderedSame }) {
+            let tertiaryMineral = database.find(byName: s2c3)
             candidateList.append(CandidateItem(
-                mineralName: tertiaryName,
-                score: tertiaryScore,
+                mineralName: s2c3,
+                score: min(s3Score, candidateList.last?.score ?? mergedScore),
                 keyCharacteristics: tertiaryMineral?.colorRange ?? [],
                 separatingTestSummary: tertiaryMineral?.ruleOutTests.first,
                 ruleInAction: "Inspect cleavage geometry and acid reactivity."
@@ -260,5 +254,17 @@ public final class IdentificationCoordinator: ObservableObject {
             separatingTests: tests,
             imageQualityNotice: qualityNotice
         )
+    }
+}
+
+/// Errors the identification pipeline reports to the scan screen.
+public enum IdentificationError: LocalizedError, Equatable, Sendable {
+    case poorImageQuality(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .poorImageQuality(let summary):
+            return "\(summary) Retake the photo for a better result, or scan it anyway."
+        }
     }
 }

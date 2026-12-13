@@ -76,7 +76,7 @@ In the Firebase console:
 
 1. Create a project and add an iOS app with bundle id `com.gemidscanner.app`.
 2. Enable the Gemini Developer API for Firebase AI Logic.
-3. Turn on App Check. Enforce it for Firebase AI Logic. For a debug install, register the debug token that the debug provider prints on first launch. Do not commit that token.
+3. Turn on App Check. Enforce it for Firebase AI Logic. For a debug install, register the debug token that the debug provider prints on first launch. Do not commit that token. Turn on replay protection (limited-use tokens) for Firebase AI Logic too; the app requests limited-use tokens.
 4. Enable Anonymous Authentication.
 5. Publish Remote Config parameters `gemini_model_name` = `gemini-3.5-flash-lite` and `cloud_escalation_threshold` = `0.55`.
 6. Deploy the rules from `gem-id-scanner-backend`: `firebase deploy --only firestore:rules`, or paste [`firestore.rules`](../gem-id-scanner-backend/firebase/firestore.rules) into the console.
@@ -85,7 +85,7 @@ Debug builds set the Remote Config minimum fetch interval to 0 so a console chan
 
 ## Continuous integration
 
-Pull requests and pushes to `main` compile an unsigned simulator build on a GitHub `macos-26` runner with Xcode 26.6. The workflow lives at [`.github/workflows/ios-build.yml`](../.github/workflows/ios-build.yml) and runs inside this directory. That job checks that the app compiles. It does not sign an IPA or run the camera. Tagged releases still use [`.github/workflows/testflight.yml`](../.github/workflows/testflight.yml), which uses the same runner and Xcode.
+Pull requests and pushes to `main` compile an unsigned simulator build on a GitHub `macos-26` runner with Xcode 26.6. The workflow lives at [`.github/workflows/ios-build.yml`](../.github/workflows/ios-build.yml) and runs inside this directory. That job checks that the app compiles and runs the unit tests in `GemIDScannerTests` on an iPhone simulator. It does not sign an IPA or run the camera. Tagged releases still use [`.github/workflows/testflight.yml`](../.github/workflows/testflight.yml), which uses the same runner and Xcode. That workflow needs the repository secret `GOOGLE_SERVICE_INFO_PLIST_BASE64` (the output of `base64 -i GoogleService-Info.plist`) and stops if it is missing, so a TestFlight build always has Firebase.
 
 ## Privacy
 

@@ -19,12 +19,12 @@ const PhotoCard = ({ p, i, onOpen }) => (
     className="rise group relative overflow-hidden rounded-xl border border-border bg-card text-left transition-[border-color] hover:border-primary/40"
     style={{ animationDelay: `${Math.min(i, 16) * 25}ms` }}
   >
-    <img src={fileUrl(p.storage_path)} alt={p.label || "Specimen"} loading="lazy" className="aspect-[4/5] w-full object-cover transition-transform duration-500 group-hover:scale-[1.04]" />
+    <img src={fileUrl(p.storage_path, p.url)} alt={p.label || "Specimen"} loading="lazy" className="aspect-[4/5] w-full object-cover transition-transform duration-500 group-hover:scale-[1.04]" />
     <SourceBadge source={p.source} className="absolute left-2.5 top-2.5 bg-black/50" data-testid={`gallery-source-badge-${p.id}`} />
     <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/50 to-transparent p-3 pt-10 text-white">
       <div className="truncate text-sm font-medium">{p.label || "Unlabelled"}</div>
       <div className="font-mono text-[10px] text-white/60">
-        {fmt(p.created_at)}{p.confidence != null && ` · ${Math.round(p.confidence * 100)}%`}
+        {fmt(p.created_at)}{p.confidence > 0 && ` · ${Math.round(p.confidence * 100)}%`}
       </div>
     </div>
   </button>
@@ -68,7 +68,7 @@ export default function GalleryPage() {
         <DialogContent className="max-w-3xl p-0" data-testid="gallery-lightbox">
           {open && (
             <div className="grid md:grid-cols-[1.4fr_1fr]">
-              <img src={fileUrl(open.storage_path)} alt={open.label || "Specimen"} className="max-h-[70dvh] w-full object-contain bg-black md:rounded-l-lg" />
+              <img src={fileUrl(open.storage_path, open.url)} alt={open.label || "Specimen"} className="max-h-[70dvh] w-full object-contain bg-black md:rounded-l-lg" />
               <div className="space-y-4 p-6">
                 <SourceBadge source={open.source} data-testid="gallery-lightbox-source" />
                 <DialogTitle className="font-display text-2xl">{open.label || "Unlabelled specimen"}</DialogTitle>

@@ -12,6 +12,7 @@ public struct SettingsView: View {
     
     @AppStorage("GemIDScanner_AutoTorch") private var autoTorch = false
     @AppStorage("GemIDScanner_HapticFeedback") private var hapticFeedback = true
+    @AppStorage(CloudPhotoConsent.storageKey) private var photoConsentRaw = CloudPhotoConsent.undecided.rawValue
     
     @State private var showPaywall = false
     @State private var showTerms = false
@@ -230,9 +231,20 @@ public struct SettingsView: View {
                                 .font(.system(size: 13, weight: .medium))
                                 .foregroundColor(.white.opacity(0.85))
                         }
-                        Text("Each scan sends the photo to Gemini through Firebase AI Logic. If Gemini does not answer, the result falls back to the on-device color rank.")
-                            .font(.system(size: 11))
-                            .foregroundColor(.white.opacity(0.6))
+                        Toggle(isOn: Binding(
+                            get: { photoConsentRaw == CloudPhotoConsent.allowed.rawValue },
+                            set: { photoConsentRaw = ($0 ? CloudPhotoConsent.allowed : CloudPhotoConsent.declined).rawValue }
+                        )) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Send photos to Google Gemini")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundColor(.white)
+                                Text("On: each scan sends a downscaled photo to Gemini through Firebase AI Logic. Off: the app ranks the measured color, and the photo stays on this iPhone.")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(.white.opacity(0.6))
+                            }
+                        }
+                        .tint(.emeraldGreen)
                     }
                     .listRowBackground(Color.white.opacity(0.04))
 

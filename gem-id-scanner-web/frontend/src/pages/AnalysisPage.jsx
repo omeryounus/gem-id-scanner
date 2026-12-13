@@ -16,8 +16,21 @@ import { cn } from "@/lib/utils";
 const pct = (x) => `${Math.round((x || 0) * 100)}%`;
 const BANDS = ["Inconclusive", "Low", "Medium", "High"];
 
+// A colour shortlist has no model score behind it, so it never shows a percentage.
+const isShortlist = (a) => a.engine === "shortlist" || !(a.top?.confidence > 0);
+
 const ConfidenceGauge = ({ a }) => {
   const c = a.top?.confidence || 0;
+  if (isShortlist(a)) {
+    return (
+      <div data-testid="analysis-confidence">
+        <div className="font-display text-4xl font-semibold tracking-tight text-primary" data-testid="analysis-confidence-value">Colour match</div>
+        <p className="mt-2 text-sm text-muted-foreground" data-testid="analysis-confidence-note">
+          These are catalogue species with this colour, not an identification. Use the separating tests below.
+        </p>
+      </div>
+    );
+  }
   return (
     <div data-testid="analysis-confidence">
       <div className="flex items-end justify-between">
@@ -84,8 +97,14 @@ const Ranks = ({ a }) => (
             {c.why && <div className="truncate text-xs text-muted-foreground">{c.why}</div>}
           </div>
           <div className="w-24 text-right">
-            <div className="font-mono text-sm tabular-nums">{pct(c.confidence)}</div>
-            <div className="mt-1 h-1 rounded-full bg-ink/[0.06]"><div className="h-full rounded-full bg-primary/70" style={{ width: pct(c.confidence) }} /></div>
+            {c.confidence > 0 ? (
+              <>
+                <div className="font-mono text-sm tabular-nums">{pct(c.confidence)}</div>
+                <div className="mt-1 h-1 rounded-full bg-ink/[0.06]"><div className="h-full rounded-full bg-primary/70" style={{ width: pct(c.confidence) }} /></div>
+              </>
+            ) : (
+              <div className="font-mono text-[11px] text-muted-foreground">Colour match</div>
+            )}
           </div>
         </li>
       ))}
@@ -131,7 +150,7 @@ export default function AnalysisPage() {
       <div className="grid grid-cols-[minmax(0,1fr)] gap-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
         <div className="space-y-4 lg:sticky lg:top-24 lg:self-start">
           <div className="relative overflow-hidden rounded-xl border border-border">
-            <img src={a.photo_path ? fileUrl(a.photo_path) : localPhoto || ""} alt="Specimen" className="aspect-square w-full object-cover" data-testid="analysis-photo" />
+            <img src={a.photo_path ? fileUrl(a.photo_path, a.photo_url) : localPhoto || ""} alt="Specimen" className="aspect-square w-full object-cover" data-testid="analysis-photo" />
             <SourceBadge source={a.source} className="absolute left-3 top-3 bg-black/50" />
             <div className="absolute bottom-3 left-3 rounded-md bg-black/60 px-2 py-1 font-mono text-[10px] text-white/70 backdrop-blur">run {a.id.slice(0, 8)} · {new Date(a.created_at).toLocaleString()}</div>
           </div>
@@ -179,6 +198,7 @@ export default function AnalysisPage() {
               mineral_id: winner?.mineral_id || a.top.mineral_id,
               name: winner?.name || a.top.name,
               analysis_id: a.id,
+              photo_id: a.photo_id,
               photo_path: a.photo_path,
               notes: save.notes || a.summary || "",
               ...(save.confirmed && { confirmed: save.confirmed }),

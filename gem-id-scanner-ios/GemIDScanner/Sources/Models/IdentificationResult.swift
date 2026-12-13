@@ -170,4 +170,11 @@ public struct IdentificationResult: Identifiable, Codable, Hashable, Sendable {
         self.separatingTests = separatingTests
         self.imageQualityNotice = imageQualityNotice
     }
+
+    /// True when a cloud model returned the answer. Only these scans count against
+    /// the free daily allowance, so a failed or offline scan does not use one up.
+    public var consumedCloudScan: Bool {
+        guard let route = stage2Prediction?.inferenceRoute else { return false }
+        return route == "cloud_vision" || route == "cloud_text"
+    }
 }

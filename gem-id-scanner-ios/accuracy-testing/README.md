@@ -76,7 +76,7 @@ Pre-populated in `scoring_sheet_template.csv` across 5 mineralogical groups:
 ### Result Scoring
 - **Top-1 Hit (1.0)**: Primary candidate is the true species or accepted variety.
 - **Top-3 Hit**: True species is in candidate position 2 or 3 (measures Best Guesses recovery).
-- **Family Hit (0.5)**: Wrong species, correct mineral family (e.g. Citrine called Amethyst, Nephrite called Jadeite).
+- **Family Hit (0.5)**: Wrong species, correct mineral family (e.g. Citrine called Amethyst, Nephrite called Jadeite). A family hit only counts when the true species is not in the top 3, so a run where every wrong answer is either a top-3 hit or a different family reports 0% family hits. In run-02 the 5 misses were all cross-family (Malachite called Chrysocolla, Ruby called Red Spinel, and so on). Run-01 and run-02 used `gemini-1.5-flash` and an older prompt, so re-run on the current model and the `AppleVisionService` prompt before changing `gemini_model_name`.
 - **Miss (0.0)**: Any unlisted species or confident wrong answer.
 
 ### Confidence Calibration Bands

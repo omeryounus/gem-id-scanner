@@ -1,11 +1,49 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    // Opt-in correction labels from the iOS app (CorrectionCloudSync.swift).
+    // Only the fields that app writes are allowed, with types and sizes checked,
+    // so a signed-in client cannot store photos or arbitrary data here.
+    function isLabel(s, max) {
+      return s is string && s.size() <= max;
+    }
+
+    function isScore(n) {
+      return n is number && n >= 0 && n <= 1;
+    }
+
+    function validCorrection(d) {
+      return d.keys().hasOnly([
+          'uid', 'timestamp',
+          'pred_1', 'conf_1', 'pred_2', 'conf_2', 'pred_3', 'conf_3',
+          'promptSHA256', 'userCorrectedMineral', 'form', 'verificationBasis', 'userNotes'
+        ])
+        && d.keys().hasAll(['uid', 'timestamp', 'pred_1', 'conf_1', 'userCorrectedMineral'])
+        && d.uid == request.auth.uid
+        && isLabel(d.timestamp, 40)
+        && isLabel(d.pred_1, 80) && isScore(d.conf_1)
+        && (!('pred_2' in d) || isLabel(d.pred_2, 80))
+        && (!('conf_2' in d) || isScore(d.conf_2))
+        && (!('pred_3' in d) || isLabel(d.pred_3, 80))
+        && (!('conf_3' in d) || isScore(d.conf_3))
+        && (!('promptSHA256' in d) || isLabel(d.promptSHA256, 64))
+        && isLabel(d.userCorrectedMineral, 80) && d.userCorrectedMineral.size() > 0
+        && (!('form' in d) || isLabel(d.form, 32))
+        && (!('verificationBasis' in d) || isLabel(d.verificationBasis, 32))
+        && (!('userNotes' in d) || isLabel(d.userNotes, 1000));
+    }
+
     match /corrections/{correctionId} {
       allow create: if request.auth != null
-        && request.resource.data.uid == request.auth.uid
-        && !request.resource.data.keys().hasAny(['photoData', 'image', 'image_base64']);
-      allow read, update: if request.auth != null
+        && correctionId.size() <= 64
+        && validCorrection(request.resource.data);
+      // setData on a retry overwrites the same document, so allow that,
+      // but only by its owner and only with the owner unchanged.
+      allow update: if request.auth != null
+        && resource.data.uid == request.auth.uid
+        && validCorrection(request.resource.data);
+      allow read: if request.auth != null
         && resource.data.uid == request.auth.uid;
       allow delete: if false;
     }

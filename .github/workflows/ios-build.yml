@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   compile:
-    name: Compile unsigned simulator build
+    name: Build and test on the simulator
     runs-on: macos-26
     timeout-minutes: 45
     defaults:
@@ -57,3 +57,29 @@ jobs:
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY=- \
             build
+
+      - name: Test
+        run: |
+          set -euo pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]
+          for runtime, items in sorted(devices.items(), reverse=True):
+              if "iOS" not in runtime:
+                  continue
+              for item in items:
+                  if item.get("isAvailable") and item["name"].startswith("iPhone"):
+                      print(item["udid"])
+                      sys.exit(0)
+          sys.exit("No available iPhone simulator")
+          ')
+          echo "Testing on simulator $UDID"
+          xcodebuild \
+            -project GemIDScanner.xcodeproj \
+            -scheme GemIDScanner \
+            -configuration Debug \
+            -destination "id=$UDID" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=- \
+            test

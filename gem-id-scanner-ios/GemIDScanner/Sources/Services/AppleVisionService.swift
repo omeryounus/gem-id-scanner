@@ -98,7 +98,12 @@ public final class AppleVisionService: @unchecked Sendable {
         return "Hybrid identification is ready through Firebase AI Logic."
     }
 
-    /// Ranks a specimen with Firebase AI Logic. The photo is sent to Gemini.
+    /// Ranks a specimen with Firebase AI Logic.
+    ///
+    /// Gemini sees the photo first, in one call. The on-device text rank runs only
+    /// when that call fails or returns no catalog answer, so a scan costs one model
+    /// call in the normal case. When the user has not agreed to send photos to
+    /// Google, the photo never leaves the iPhone and only the text rank runs.
     public func analyzeSecondOpinion(image: UIImage, stage1: Stage1Inference) async throws -> Stage2Inference {
         guard FirebaseBootstrap.isConfigured else {
             return unavailableShortlist(
@@ -109,15 +114,49 @@ public final class AppleVisionService: @unchecked Sendable {
 
         let settings = await HybridRuntimeConfig.load()
         let measurements = measuredColorSummary(image)
-        let onDeviceInstructions = filledTemplate(Self.onDevicePromptTemplate, stage1: stage1)
-        let onDevicePrompt = """
-        On-device measurements only. No photograph is attached.
-        Measured color: \(measurements).
-        Rank the catalog from these measurements.
-        """
+        let photoConsent = CloudPhotoConsent.current == .allowed
+        var cloudFailure: String?
 
-        var onDeviceAnswer: Stage2Inference?
+        if photoConsent {
+            do {
+                let cloudInstructions = filledTemplate(Self.cloudPromptTemplate, stage1: stage1)
+                let cloudPrompt = """
+                Identify the specimen in the attached photograph.
+                On-device color measurement: \(measurements).
+                Return the JSON object described in your instructions.
+                """
+                let cloud = try await HybridIdentificationService.rankFromPhoto(
+                    modelName: settings.geminiModelName,
+                    instructions: cloudInstructions,
+                    userPrompt: cloudPrompt,
+                    image: image,
+                    catalogNames: catalogNames()
+                )
+                if let parsed = RankedIdentification.parse(cloud.text),
+                   let mapped = mapDraft(
+                       parsed,
+                       stage1: stage1,
+                       route: "cloud_vision",
+                       modelVersion: cloud.modelVersion,
+                       photoLeftDevice: true,
+                       calibration: settings.calibration
+                   ) {
+                    return mapped
+                }
+                cloudFailure = "Gemini did not return a catalog identification."
+            } catch {
+                cloudFailure = "Firebase AI Logic could not finish this scan. \(error.localizedDescription)"
+            }
+        }
+
+        // Fallback: rank the measured color brief. The photo is not attached.
         if #available(iOS 26.4, *) {
+            let onDeviceInstructions = filledTemplate(Self.onDevicePromptTemplate, stage1: stage1)
+            let onDevicePrompt = """
+            On-device measurements only. No photograph is attached.
+            Measured color: \(measurements).
+            Rank the catalog from these measurements.
+            """
             do {
                 let ranked = try await HybridIdentificationService.rankFromMeasurements(
                     modelName: settings.geminiModelName,
@@ -125,66 +164,40 @@ public final class AppleVisionService: @unchecked Sendable {
                     userPrompt: onDevicePrompt
                 )
                 let route = HybridIdentificationService.ranOnDevice(ranked.modelVersion) ? "on_device" : "cloud_text"
-                let mapped = mapDraft(
+                if let mapped = mapDraft(
                     ranked.draft.ranked(),
                     stage1: stage1,
                     route: route,
                     modelVersion: ranked.modelVersion,
-                    photoLeftDevice: false
-                )
-                onDeviceAnswer = mapped
+                    photoLeftDevice: false,
+                    calibration: .identity
+                ) {
+                    return photoConsent ? mapped.markingPhotoSent() : mapped
+                }
             } catch {
-                onDeviceAnswer = nil
+                // Fall through to the color shortlist below.
             }
         }
 
-        do {
-            let cloudInstructions = filledTemplate(Self.cloudPromptTemplate, stage1: stage1)
-            let cloudPrompt = """
-            Identify the specimen in the attached photograph.
-            On-device color measurement: \(measurements).
-            Return the JSON object described in your instructions.
-            """
-            let cloud = try await HybridIdentificationService.rankFromPhoto(
-                modelName: settings.geminiModelName,
-                instructions: cloudInstructions,
-                userPrompt: cloudPrompt,
-                image: image
-            )
-            if let parsed = RankedIdentification.parse(cloud.text) {
-                return mapDraft(
-                    parsed,
-                    stage1: stage1,
-                    route: "cloud_vision",
-                    modelVersion: cloud.modelVersion,
-                    photoLeftDevice: true
-                )
-            }
-        } catch {
-            if let onDeviceAnswer {
-                return onDeviceAnswer.markingPhotoSent()
-            }
-            return unavailableShortlist(
-                stage1: stage1,
-                explanation: "Firebase AI Logic could not finish this scan. \(error.localizedDescription)"
-            )
+        let explanation: String
+        if let cloudFailure {
+            explanation = cloudFailure
+        } else if !photoConsent {
+            explanation = "Photo sharing with Gemini is off, so this is an on-device result."
+        } else {
+            explanation = "Gemini did not return a catalog identification."
         }
-
-        if let onDeviceAnswer {
-            return onDeviceAnswer.markingPhotoSent()
-        }
-        return unavailableShortlist(
-            stage1: stage1,
-            explanation: "Gemini did not return a catalog identification."
-        )
+        let shortlist = unavailableShortlist(stage1: stage1, explanation: explanation)
+        return photoConsent ? shortlist.markingPhotoSent() : shortlist
     }
 
+    /// A color-shortlist result for when no model answered. Lookalikes are listed
+    /// without scores, because nothing measured them.
     public func unavailableShortlist(stage1: Stage1Inference, explanation: String) -> Stage2Inference {
         let mineral = MineralDatabase.shared.find(byName: stage1.topMineralName)
         let name = mineral?.name ?? stage1.topMineralName
         let lookalikes = mineral?.topLookalikes ?? []
         let primaryLookalike = lookalikes.first
-        let secondaryLookalike = lookalikes.dropFirst().first
 
         return Stage2Inference(
             topMineralName: name,
@@ -197,10 +210,10 @@ public final class AppleVisionService: @unchecked Sendable {
             ],
             suggestedTests: mineral?.ruleOutTests.prefix(2).map { String($0) } ?? ["Mohs Hardness Scratch Test", "Ceramic Streak Tile Test"],
             lookalikeDisambiguation: primaryLookalike.map { "Distinguish from \($0.mineralName): \($0.separatingTest)" },
-            candidate2Name: primaryLookalike?.mineralName,
-            candidate2Score: 0.15,
-            candidate3Name: secondaryLookalike?.mineralName,
-            candidate3Score: 0.10,
+            candidate2Name: nil,
+            candidate2Score: nil,
+            candidate3Name: nil,
+            candidate3Score: nil,
             family: mineral?.family,
             identifiedForm: "rough",
             inferenceRoute: "shortlist",
@@ -209,11 +222,15 @@ public final class AppleVisionService: @unchecked Sendable {
         )
     }
 
+    private func catalogNames() -> [String] {
+        MineralDatabase.shared.allMinerals.map(\.name).sorted()
+    }
+
     private func filledTemplate(_ template: String, stage1: Stage1Inference) -> String {
-        let catalogNames = MineralDatabase.shared.allMinerals.map(\.name).sorted().joined(separator: ", ")
+        let names = catalogNames().joined(separator: ", ")
         return template
             .replacingOccurrences(of: "{STAGE_1_HINT}", with: stage1Hint(stage1))
-            .replacingOccurrences(of: "{CATALOG_NAMES}", with: catalogNames)
+            .replacingOccurrences(of: "{CATALOG_NAMES}", with: names)
             .replacingOccurrences(of: "{CATALOG_NOTES}", with: catalogNotes(stage1: stage1))
     }
 
@@ -245,17 +262,29 @@ public final class AppleVisionService: @unchecked Sendable {
         return notes.joined(separator: "\n")
     }
 
-    private func mapDraft(
+    /// Maps a model answer onto the catalog. Returns nil when the primary name is
+    /// not a catalog species, so the caller treats it as no answer instead of
+    /// relabeling it with the color shortlist's guess.
+    func mapDraft(
         _ draft: RankedIdentification,
         stage1: Stage1Inference,
         route: String,
         modelVersion: String,
-        photoLeftDevice: Bool
-    ) -> Stage2Inference {
-        let primary = resolveCatalogName(draft.primaryName) ?? MineralDatabase.shared.find(byName: stage1.topMineralName)?.name ?? stage1.topMineralName
-        let second = resolveCatalogName(draft.secondName)
-        let third = resolveCatalogName(draft.thirdName)
+        photoLeftDevice: Bool,
+        calibration: ConfidenceCalibration
+    ) -> Stage2Inference? {
+        guard let primary = resolveCatalogName(draft.primaryName) else {
+            return nil
+        }
+        var second = resolveCatalogName(draft.secondName)
+        if second == primary { second = nil }
+        var third = resolveCatalogName(draft.thirdName)
+        if third == primary || third == second { third = nil }
         let cap = route == "on_device" ? 0.70 : 0.96
+
+        func calibrated(_ raw: Double) -> Double {
+            min(calibration.apply(clampScore(raw)), cap)
+        }
 
         let tests = draft.separatingTests.compactMap { test -> String? in
             let name = test.testName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -276,16 +305,16 @@ public final class AppleVisionService: @unchecked Sendable {
 
         return Stage2Inference(
             topMineralName: primary,
-            score: min(clampScore(draft.primaryConfidence), cap),
+            score: calibrated(draft.primaryConfidence),
             reasoning: draft.reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? defaultReason : draft.reasoning,
             visualCuesObserved: draft.visualCues.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty },
             suggestedTests: tests,
             lookalikeDisambiguation: draft.lookalikeTwin.isEmpty ? second.map { "Distinguish from \($0)" } : draft.lookalikeTwin,
             candidate2Name: second,
-            candidate2Score: draft.secondConfidence > 0 ? min(clampScore(draft.secondConfidence), cap) : nil,
+            candidate2Score: (second != nil && draft.secondConfidence > 0) ? calibrated(draft.secondConfidence) : nil,
             candidate3Name: third,
-            candidate3Score: draft.thirdConfidence > 0 ? min(clampScore(draft.thirdConfidence), cap) : nil,
-            family: draft.family.isEmpty ? MineralDatabase.shared.find(byName: primary)?.family : draft.family,
+            candidate3Score: (third != nil && draft.thirdConfidence > 0) ? calibrated(draft.thirdConfidence) : nil,
+            family: draft.family.isEmpty ? MineralDatabase.shared.find(exactName: primary)?.family : draft.family,
             identifiedForm: draft.identifiedForm.isEmpty ? "rough" : draft.identifiedForm,
             inferenceRoute: route,
             modelVersion: modelVersion,
@@ -296,7 +325,7 @@ public final class AppleVisionService: @unchecked Sendable {
     private func resolveCatalogName(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        return MineralDatabase.shared.find(byName: trimmed)?.name
+        return MineralDatabase.shared.find(exactName: trimmed)?.name
     }
 
     private func clampScore(_ score: Double) -> Double {
