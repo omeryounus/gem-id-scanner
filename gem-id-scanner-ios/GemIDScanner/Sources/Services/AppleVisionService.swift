@@ -125,14 +125,13 @@ public final class AppleVisionService: @unchecked Sendable {
                     userPrompt: onDevicePrompt
                 )
                 let route = HybridIdentificationService.ranOnDevice(ranked.modelVersion) ? "on_device" : "cloud_text"
-                let mapped = mapDraft(
+                onDeviceAnswer = mapDraft(
                     ranked.draft.ranked(),
                     stage1: stage1,
                     route: route,
                     modelVersion: ranked.modelVersion,
                     photoLeftDevice: false
                 )
-                onDeviceAnswer = mapped
             } catch {
                 onDeviceAnswer = nil
             }
@@ -149,16 +148,18 @@ public final class AppleVisionService: @unchecked Sendable {
                 modelName: settings.geminiModelName,
                 instructions: cloudInstructions,
                 userPrompt: cloudPrompt,
-                image: image
+                image: image,
+                catalogNames: catalogNames()
             )
-            if let parsed = RankedIdentification.parse(cloud.text) {
-                return mapDraft(
-                    parsed,
-                    stage1: stage1,
-                    route: "cloud_vision",
-                    modelVersion: cloud.modelVersion,
-                    photoLeftDevice: true
-                )
+            if let parsed = RankedIdentification.parse(cloud.text),
+               let mapped = mapDraft(
+                   parsed,
+                   stage1: stage1,
+                   route: "cloud_vision",
+                   modelVersion: cloud.modelVersion,
+                   photoLeftDevice: true
+               ) {
+                return mapped
             }
         } catch {
             if let onDeviceAnswer {
@@ -209,11 +210,15 @@ public final class AppleVisionService: @unchecked Sendable {
         )
     }
 
+    private func catalogNames() -> [String] {
+        MineralDatabase.shared.allMinerals.map(\.name).sorted()
+    }
+
     private func filledTemplate(_ template: String, stage1: Stage1Inference) -> String {
-        let catalogNames = MineralDatabase.shared.allMinerals.map(\.name).sorted().joined(separator: ", ")
+        let names = catalogNames().joined(separator: ", ")
         return template
             .replacingOccurrences(of: "{STAGE_1_HINT}", with: stage1Hint(stage1))
-            .replacingOccurrences(of: "{CATALOG_NAMES}", with: catalogNames)
+            .replacingOccurrences(of: "{CATALOG_NAMES}", with: names)
             .replacingOccurrences(of: "{CATALOG_NOTES}", with: catalogNotes(stage1: stage1))
     }
 
@@ -245,16 +250,23 @@ public final class AppleVisionService: @unchecked Sendable {
         return notes.joined(separator: "\n")
     }
 
-    private func mapDraft(
+    /// Maps a model answer onto the catalog. Returns nil when the primary name is
+    /// not a catalog species, so the caller treats it as no answer instead of
+    /// relabeling it with the color shortlist's guess at the model's confidence.
+    func mapDraft(
         _ draft: RankedIdentification,
         stage1: Stage1Inference,
         route: String,
         modelVersion: String,
         photoLeftDevice: Bool
-    ) -> Stage2Inference {
-        let primary = resolveCatalogName(draft.primaryName) ?? MineralDatabase.shared.find(byName: stage1.topMineralName)?.name ?? stage1.topMineralName
-        let second = resolveCatalogName(draft.secondName)
-        let third = resolveCatalogName(draft.thirdName)
+    ) -> Stage2Inference? {
+        guard let primary = resolveCatalogName(draft.primaryName) else {
+            return nil
+        }
+        var second = resolveCatalogName(draft.secondName)
+        if second == primary { second = nil }
+        var third = resolveCatalogName(draft.thirdName)
+        if third == primary || third == second { third = nil }
         let cap = route == "on_device" ? 0.70 : 0.96
 
         let tests = draft.separatingTests.compactMap { test -> String? in
@@ -282,10 +294,10 @@ public final class AppleVisionService: @unchecked Sendable {
             suggestedTests: tests,
             lookalikeDisambiguation: draft.lookalikeTwin.isEmpty ? second.map { "Distinguish from \($0)" } : draft.lookalikeTwin,
             candidate2Name: second,
-            candidate2Score: draft.secondConfidence > 0 ? min(clampScore(draft.secondConfidence), cap) : nil,
+            candidate2Score: (second != nil && draft.secondConfidence > 0) ? min(clampScore(draft.secondConfidence), cap) : nil,
             candidate3Name: third,
-            candidate3Score: draft.thirdConfidence > 0 ? min(clampScore(draft.thirdConfidence), cap) : nil,
-            family: draft.family.isEmpty ? MineralDatabase.shared.find(byName: primary)?.family : draft.family,
+            candidate3Score: (third != nil && draft.thirdConfidence > 0) ? min(clampScore(draft.thirdConfidence), cap) : nil,
+            family: draft.family.isEmpty ? MineralDatabase.shared.find(exactName: primary)?.family : draft.family,
             identifiedForm: draft.identifiedForm.isEmpty ? "rough" : draft.identifiedForm,
             inferenceRoute: route,
             modelVersion: modelVersion,
@@ -296,7 +308,7 @@ public final class AppleVisionService: @unchecked Sendable {
     private func resolveCatalogName(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        return MineralDatabase.shared.find(byName: trimmed)?.name
+        return MineralDatabase.shared.find(exactName: trimmed)?.name
     }
 
     private func clampScore(_ score: Double) -> Double {

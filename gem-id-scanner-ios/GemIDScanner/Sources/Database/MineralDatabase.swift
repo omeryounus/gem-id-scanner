@@ -13,48 +13,117 @@ public final class MineralDatabase: @unchecked Sendable {
         self.allMinerals = minerals
         var dict: [String: Mineral] = [:]
         for mineral in minerals {
-            dict[mineral.name.lowercased()] = mineral
-            for alt in mineral.alternativeNames {
-                dict[alt.lowercased()] = mineral
+            dict[Self.normalize(mineral.name)] = mineral
+        }
+        for mineral in minerals {
+            for alt in mineral.alternativeNames where Self.isTrueAlias(alt) {
+                let key = Self.normalize(alt)
+                if dict[key] == nil { dict[key] = mineral }
                 if let parenIndex = alt.firstIndex(of: "(") {
-                    let base = String(alt[..<parenIndex]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    if !base.isEmpty {
+                    let base = Self.normalize(String(alt[..<parenIndex]))
+                    if !base.isEmpty, dict[base] == nil {
                         dict[base] = mineral
                     }
                 }
             }
         }
-        // Aliases for lookalikes and synthetic trade names
-        if let labradorite = dict["labradorite"] {
-            dict["rainbow moonstone"] = labradorite
-            dict["white labradorite"] = labradorite
-        }
-        if let opal = dict["opal"] {
-            dict["opalite"] = opal
-            dict["synthetic opal"] = opal
-        }
-        if let quartz = dict["clear quartz"] {
-            dict["glass"] = quartz
-            dict["slag"] = quartz
-        }
-        if let amethyst = dict["amethyst"] {
-            dict["heat-treated amethyst"] = amethyst
-        }
-        if let howlite = dict["howlite"] {
-            dict["dyed howlite"] = howlite
+        // Explicit aliases: trade names and the names the web and backend catalogs use.
+        // Only add a name here when it really is the same species (or a variety of it).
+        let explicitAliases: [String: String] = [
+            "rainbow moonstone": "Labradorite",
+            "white labradorite": "Labradorite",
+            "synthetic opal": "Opal",
+            "heat-treated amethyst": "Amethyst",
+            "dyed howlite": "Howlite",
+            "quartz": "Clear Quartz",
+            "peridot": "Olivine",
+            "olivine (peridot)": "Olivine",
+            "selenite": "Gypsum",
+            "gypsum (selenite)": "Gypsum",
+            "orthoclase feldspar": "Feldspar",
+            "muscovite mica": "Mica",
+            "almandine garnet": "Garnet",
+            "ruby": "Corundum",
+            "sapphire": "Corundum",
+            "ruby (corundum)": "Corundum",
+            "sapphire (corundum)": "Corundum",
+            "emerald": "Beryl",
+            "aquamarine": "Beryl",
+            "tigers eye": "Tiger's Eye",
+            "tiger eye": "Tiger's Eye"
+        ]
+        for (alias, canonical) in explicitAliases {
+            if let mineral = dict[Self.normalize(canonical)] {
+                dict[Self.normalize(alias)] = mineral
+            }
         }
         self.indexByName = dict
     }
-    
-    public func find(byName name: String) -> Mineral? {
-        let clean = name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+    /// Resolves a name to a catalog entry by exact name or a known alias only.
+    ///
+    /// Use this for model output: an answer that does not resolve here is not a
+    /// catalog identification and must not be relabeled as one.
+    public func find(exactName name: String) -> Mineral? {
+        let clean = Self.normalize(name)
+        guard !clean.isEmpty else { return nil }
         if let found = indexByName[clean] {
             return found
         }
-        // Substring fallback
-        return allMinerals.first { m in
-            clean.contains(m.name.lowercased()) || m.name.lowercased().contains(clean)
+        // "Olivine (Peridot)" style: try the part before the brackets, then inside them.
+        if let open = clean.firstIndex(of: "("), let close = clean.lastIndex(of: ")"), open < close {
+            let base = clean[..<open].trimmingCharacters(in: .whitespaces)
+            if let found = indexByName[base] { return found }
+            let inner = clean[clean.index(after: open)..<close].trimmingCharacters(in: .whitespaces)
+            if let found = indexByName[inner] { return found }
         }
+        return nil
+    }
+
+    /// Resolves a display name, such as a lookalike entry, to a catalog mineral.
+    ///
+    /// Tries `find(exactName:)` first, then accepts a name whose last words are a
+    /// catalog name ("Purple Fluorite" is Fluorite, "Moss Agate" is Agate). It never
+    /// matches on an arbitrary substring, so "Quartz" or a short fragment cannot
+    /// land on an unrelated entry.
+    public func find(byName name: String) -> Mineral? {
+        if let exact = find(exactName: name) {
+            return exact
+        }
+        var clean = Self.normalize(name)
+        if let open = clean.firstIndex(of: "(") {
+            clean = clean[..<open].trimmingCharacters(in: .whitespaces)
+        }
+        let words = clean.split(separator: " ")
+        guard words.count > 1 else { return nil }
+        // Longest trailing phrase first: "Smoky Quartz" before "Quartz".
+        for start in 1..<words.count {
+            let tail = words[start...].joined(separator: " ")
+            if let found = indexByName[tail] {
+                return found
+            }
+        }
+        return nil
+    }
+
+    /// Lowercased, trimmed, apostrophes removed and inner whitespace collapsed.
+    static func normalize(_ raw: String) -> String {
+        let lowered = raw.lowercased()
+            .replacingOccurrences(of: "\u{2019}", with: "'")
+            .replacingOccurrences(of: "'", with: "")
+        return lowered
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+    }
+
+    /// Alternative names marked as misnomers, lookalikes or components describe a
+    /// different material, so they must not resolve to this entry.
+    static func isTrueAlias(_ alt: String) -> Bool {
+        let lowered = alt.lowercased()
+        return !lowered.contains("misnomer")
+            && !lowered.contains("lookalike")
+            && !lowered.contains("component")
+            && !lowered.contains("composite")
     }
     
     public func minerals(in category: MineralCategory) -> [Mineral] {

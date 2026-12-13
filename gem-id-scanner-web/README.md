@@ -44,4 +44,4 @@ cd ..
 firebase deploy --only hosting --project field-bench-gem
 ```
 
-The hosted build does not include a debug token. Before turning on App Check enforcement, add `REACT_APP_FIREBASE_RECAPTCHA_SITE_KEY`, or visitors will be blocked.
+A production build never uses the App Check debug token, even if one is set, and it does not call Gemini at all unless `REACT_APP_FIREBASE_RECAPTCHA_SITE_KEY` is set. Without the site key, hosted scans fall back to the colour shortlist. Set the key before you deploy, then turn on App Check enforcement and replay protection for Firebase AI Logic in the Firebase console.

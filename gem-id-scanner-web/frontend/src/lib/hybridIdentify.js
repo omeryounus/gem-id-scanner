@@ -1,4 +1,4 @@
-import { InferenceMode, getGenerativeModel } from "firebase/ai";
+import { InferenceMode, Schema, getGenerativeModel } from "firebase/ai";
 import { firebaseAI, firebaseConfigured, hybridSettings } from "@/lib/firebaseApp";
 import { measureColors, shortlistMinerals } from "@/lib/colorShortlist";
 
@@ -26,32 +26,51 @@ const RANK_SCHEMA = {
 
 let primed = null;
 
-function cloudParams(modelName, instructions) {
-  return {
-    model: modelName,
-    systemInstruction: instructions,
-    generationConfig: { responseMimeType: "application/json" },
-  };
-}
-
-function textModel(modelName, instructions) {
-  return getGenerativeModel(firebaseAI(), {
-    mode: InferenceMode.PREFER_ON_DEVICE,
-    onDeviceParams: { promptOptions: { responseConstraint: RANK_SCHEMA } },
-    inCloudParams: cloudParams(modelName, instructions),
+/**
+ * Cloud response schema. Candidate ids are limited to catalog ids, so Gemini
+ * cannot answer with a species the app does not know.
+ */
+export function catalogRankSchema(minerals) {
+  return Schema.object({
+    properties: {
+      candidates: Schema.array({
+        items: Schema.object({
+          properties: {
+            id: Schema.enumString({ enum: minerals.map((mineral) => mineral.id) }),
+            confidence: Schema.number({ minimum: 0, maximum: 0.96 }),
+            why: Schema.string(),
+          },
+        }),
+      }),
+      summary: Schema.string(),
+    },
   });
 }
 
-function visionModel(modelName, instructions) {
+function cloudParams(modelName, instructions, minerals) {
+  const generationConfig = { responseMimeType: "application/json" };
+  if (minerals?.length) generationConfig.responseSchema = catalogRankSchema(minerals);
+  return { model: modelName, systemInstruction: instructions, generationConfig };
+}
+
+function textModel(modelName, instructions, minerals) {
+  return getGenerativeModel(firebaseAI(), {
+    mode: InferenceMode.PREFER_ON_DEVICE,
+    onDeviceParams: { promptOptions: { responseConstraint: RANK_SCHEMA } },
+    inCloudParams: cloudParams(modelName, instructions, minerals),
+  });
+}
+
+function visionModel(modelName, instructions, minerals) {
   return getGenerativeModel(firebaseAI(), {
     mode: InferenceMode.ONLY_IN_CLOUD,
-    inCloudParams: cloudParams(modelName, instructions),
+    inCloudParams: cloudParams(modelName, instructions, minerals),
   });
 }
 
 /** Start the Gemini Nano download during the click that began the scan. */
 export function primeDeviceModel() {
-  if (!firebaseConfigured || primed) return;
+  if (!firebaseConfigured || primed || !firebaseAI()) return;
   try {
     primed = textModel("gemini-3.5-flash-lite", "Rank minerals from a colour brief. Reply with one JSON object and no markdown.");
     primed.initializeDeviceModel(() => {});
@@ -184,12 +203,19 @@ export async function identifyHybrid(file, minerals) {
   const colors = await measureColors(file);
   const shortlist = shortlistMinerals(colors, minerals);
   if (!firebaseConfigured) return null;
+  if (!firebaseAI()) {
+    return shortlistDraft(
+      colors,
+      shortlist,
+      "Gemini is turned off for this build because App Check is not set up. This is the measured colour shortlist. Run the separating tests to confirm.",
+    );
+  }
 
   const settings = await hybridSettings();
   let textRank = null;
   let failure = "";
   try {
-    const model = textModel(settings.modelName, onDeviceInstructions(minerals, shortlist, colors));
+    const model = textModel(settings.modelName, onDeviceInstructions(minerals, shortlist, colors), minerals);
     model.initializeDeviceModel(() => {});
     const generated = await generate(model, `${onDeviceInstructions(minerals, shortlist, colors)}\nNo photograph is attached.`);
     const parsed = parseRank(generated.text);
@@ -212,7 +238,7 @@ export async function identifyHybrid(file, minerals) {
   const keepOnDevice = textRank?.engine === "on_device" && textRank.confidence >= settings.threshold;
   if (!keepOnDevice) {
     try {
-      const model = visionModel(settings.modelName, cloudInstructions(minerals, shortlist, colors));
+      const model = visionModel(settings.modelName, cloudInstructions(minerals, shortlist, colors), minerals);
       const data = await fileToInlineData(file);
       const generated = await generate(model, [
         "Identify the specimen in the attached photograph. Return the JSON object from your instructions.",

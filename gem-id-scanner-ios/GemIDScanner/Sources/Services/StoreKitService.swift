@@ -97,13 +97,26 @@ public final class StoreKitService: ObservableObject {
         purchaseInProgress = true
         errorMessage = nil
         
+        if availableProducts.isEmpty {
+            // Products may not have loaded yet (offline at launch, slow App Store response).
+            await fetchProducts()
+        }
+
         guard let product = availableProducts.first(where: { $0.id == tier.rawValue }) else {
-            // For TestFlight / sandbox / testing when StoreKit products are propagating or offline:
-            // seamless Pro activation so users and testers are never blocked by store latency
+            #if DEBUG
+            // Local development only: unlock Pro when no StoreKit configuration is attached,
+            // so the paid flow can be exercised in the simulator. Never compiled into Release.
             self.isProPurchased = true
             ScanAllowanceManager.shared.updateProStatus(isPro: true)
             purchaseInProgress = false
             return true
+            #else
+            // Entitlement state is only ever set from verified transactions in
+            // checkCurrentEntitlements(). A missing product is an error, not an unlock.
+            self.errorMessage = "The App Store didn't return this plan. Check your connection and try again."
+            purchaseInProgress = false
+            return false
+            #endif
         }
         
         do {
@@ -119,6 +132,9 @@ public final class StoreKitService: ObservableObject {
                 purchaseInProgress = false
                 return false
             case .pending:
+                // Ask to Buy or Strong Customer Authentication: the transaction listener
+                // unlocks Pro when it is approved.
+                self.errorMessage = "Your purchase is waiting for approval. Pro unlocks as soon as it goes through."
                 purchaseInProgress = false
                 return false
             @unknown default:

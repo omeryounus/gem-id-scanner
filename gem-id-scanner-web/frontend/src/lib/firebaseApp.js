@@ -20,29 +20,45 @@ const FALLBACK = { modelName: "gemini-3.5-flash-lite", threshold: 0.55 };
 let app = null;
 let ai = null;
 
+const isProduction = process.env.NODE_ENV === "production";
+
+/**
+ * The Firebase AI Logic instance, or null when Gemini must not be called.
+ *
+ * A production build without a reCAPTCHA site key has no App Check, so anyone
+ * could reuse its config to spend the project's Gemini quota. It returns null
+ * and scans fall back to the colour shortlist. The App Check debug token is
+ * honoured only in development builds, because a production bundle would ship
+ * it to every visitor.
+ */
 export function firebaseAI() {
   if (!firebaseConfigured) return null;
   if (ai) return ai;
-  const debug = process.env.REACT_APP_FIREBASE_APPCHECK_DEBUG_TOKEN;
+  const siteKey = process.env.REACT_APP_FIREBASE_RECAPTCHA_SITE_KEY;
+  const debug = isProduction ? "" : process.env.REACT_APP_FIREBASE_APPCHECK_DEBUG_TOKEN;
+  if (!siteKey && !debug) {
+    if (isProduction) {
+      console.warn("Gemini is off: set REACT_APP_FIREBASE_RECAPTCHA_SITE_KEY so App Check can protect it.");
+    }
+    return null;
+  }
   if (debug) {
     self.FIREBASE_APPCHECK_DEBUG_TOKEN = debug === "true" ? true : debug;
   }
   app = getApps()[0] || initializeApp(config);
-  const siteKey = process.env.REACT_APP_FIREBASE_RECAPTCHA_SITE_KEY;
-  if (siteKey || debug) {
-    initializeAppCheck(app, {
-      provider: new ReCaptchaV3Provider(siteKey || "debug"),
-      isTokenAutoRefreshEnabled: true,
-    });
-  }
-  ai = getAI(app, { backend: new GoogleAIBackend() });
+  initializeAppCheck(app, {
+    provider: new ReCaptchaV3Provider(siteKey || "debug"),
+    isTokenAutoRefreshEnabled: true,
+  });
+  // Limited-use tokens let App Check replay protection reject a captured token.
+  ai = getAI(app, { backend: new GoogleAIBackend(), useLimitedUseAppCheckTokens: true });
   return ai;
 }
 
 export async function hybridSettings() {
-  if (!firebaseConfigured) return FALLBACK;
+  if (!firebaseConfigured || !firebaseAI()) return FALLBACK;
   try {
-    const remote = getRemoteConfig(firebaseAI() && app);
+    const remote = getRemoteConfig(app);
     remote.settings.minimumFetchIntervalMillis = 0;
     remote.defaultConfig = {
       gemini_model_name: FALLBACK.modelName,
