@@ -855,7 +855,7 @@ RECORD_PROJECTION = {"_id": 0, "session_id": 0}
 
 @api.patch("/records/{rid}")
 async def update_record(rid: str, body: RecordPatch, background: BackgroundTasks, sid: str = Depends(session_id)):
-    current = await db.records.find_one({"id": rid, "session_id": sid}, {"_id": 0, "location": 1, "geo_q": 1})
+    current = await db.records.find_one({"id": rid, "session_id": sid}, {"_id": 0, "id": 1, "location": 1, "geo_q": 1})
     if not current:
         raise HTTPException(404, "Record not found")
     changes = body.model_dump(exclude_unset=True)
@@ -885,7 +885,7 @@ async def update_record(rid: str, body: RecordPatch, background: BackgroundTasks
 async def share_record(rid: str, body: Optional[ShareIn] = None, sid: str = Depends(session_id)):
     """Create (or keep) the record's public link. Location stays hidden unless show_location."""
     body = body or ShareIn()
-    current = await db.records.find_one({"id": rid, "session_id": sid}, {"_id": 0, "share_token": 1, "shared_at": 1})
+    current = await db.records.find_one({"id": rid, "session_id": sid}, {"_id": 0, "id": 1, "share_token": 1, "shared_at": 1})
     if not current:
         raise HTTPException(404, "Record not found")
     token = current.get("share_token") or secrets.token_urlsafe(16)
